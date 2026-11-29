@@ -160,22 +160,21 @@ in
                   # retention across failed re-assessments (frl_caps_retention),
                   # and a retrain when the sink drops an active FRL link, so
                   # HDMI 2.1 modes survive wake and monitor power cycles.
-                  # Upstream PR NVIDIA/open-gpu-kernel-modules#1505; these are the
-                  # pre-rebase commits based on 615.78.08 (the PR head targets 620).
+                  # Upstream PR NVIDIA/open-gpu-kernel-modules#1505
                   (pkgs.fetchpatch {
-                    hash = "sha256-jkebXDERnHWg4ByhSoVtijDM/7KPUuQkfjanDRDxlFA=";
+                    hash = "sha256-mH7jM3NWuXv5c0KkFpOOv6S3MA7Q5P6lJwHt7Wh4YNo=";
                     name = "nvidia-modeset-frl-train-backoff.patch";
-                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/f535c6b6580420e3daa5b578337fcfd943ca7956.patch";
+                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/78a0b69612db57aa207d3d2d3b97551072ae90a7.patch";
                   })
                   (pkgs.fetchpatch {
-                    hash = "sha256-X8LzhcqbZWwslI0+aXNKK61fwEJ2LGhg56GCb1pBKlk=";
+                    hash = "sha256-7HSxB+suB5I2XQTlt4n+Fc5Oa6HK+TntvX4tZnM9qlk=";
                     name = "nvidia-modeset-frl-caps-retention.patch";
-                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/0d7a67beff5c86302bb3ea676d71277f1fae718e.patch";
+                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/37e0374ee41d6fbbc14f26ca610e469b810b928b.patch";
                   })
                   (pkgs.fetchpatch {
-                    hash = "sha256-XLIRhVuc9k6xf2PqzIxur8afix9cuIahfGFEgsLX4Sc=";
+                    hash = "sha256-+hmnEzNuq5IoX+ynb7FTD+h0rrVrLjcT89UcVmJlneY=";
                     name = "nvidia-modeset-frl-lost-link-retrain.patch";
-                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/4437442488c3a1d7445fa776fa9d2320d930c17e.patch";
+                    url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/1b44dad507dc506a57be67f70f5c1e2793bc5d04.patch";
                   })
                 ];
               });
