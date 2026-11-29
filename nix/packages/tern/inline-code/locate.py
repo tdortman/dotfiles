@@ -8,10 +8,11 @@
 """Locate the Tern internals the inline-code hook uses and write them as a C++ header.
 
 Tern ships stripped and its internal addresses move with every release, so nothing here is
-an address. The Git block's class names lead to the helper that appends a classed span with
-text; the helper's data flow then identifies Tern's set-class and append-text functions and
-the struct offsets they use. Any mismatch fails the build instead of hooking code that
-changed.
+an address. The Git block's class names lead to Tern's set-class function, and the one
+function that passes its own arguments to it as a class and appends its span argument's
+text is the helper that appends a classed span; the helper's data flow then identifies the
+append-text function and the struct offsets they use. Any mismatch fails the build instead
+of hooking code that changed.
 """
 
 import mmap
@@ -35,8 +36,6 @@ from capstone.x86 import (
 
 # Classes of the elements holding commit subjects and bodies; must match inline_code.cpp.
 MESSAGE_CLASSES = ("kg-subj", "kg-sum", "ki-subject", "ki-body")
-# The graph builds each row subject through the span helper with this class.
-SPAN_ANCHOR = "kg-subj"
 
 PT_LOAD, PT_DYNAMIC, PT_NOTE = 1, 2, 4
 PF_X = 1
@@ -62,6 +61,8 @@ FULL_REGISTER = {
 }
 # `lea r64, [rip + disp32]`: REX.W(+R), 8D, ModRM with mod 00 and rm 101.
 RIP_LEA = re.compile(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.DOTALL)
+# `push rbp; mov rbp, rsp`: Tern keeps frame pointers, so this opens its functions.
+PROLOGUE = b"\x55\x48\x89\xe5"
 
 
 class LocateError(Exception):
@@ -211,6 +212,25 @@ class Image:
                     sites.setdefault(target, []).append(site)
         return sites
 
+    def slot_callers(self, slot: int) -> set[int]:
+        """Entries of the functions calling through GOT `slot`: the nearest prologue before
+        each `call [rip + disp]`."""
+        entries = set()
+        for segment in self.segments:
+            if not segment.executable:
+                continue
+            position = segment.offset
+            end = segment.offset + segment.size
+            while (position := self.data.find(b"\xff\x15", position, end)) >= 0:
+                (disp,) = struct.unpack_from("<i", self.data, position + 2)
+                site = segment.vaddr + position - segment.offset
+                if site + 6 + disp == slot:
+                    entry = self.data.rfind(PROLOGUE, segment.offset, position)
+                    if entry >= 0:
+                        entries.add(segment.vaddr + entry - segment.offset)
+                position += 1
+        return entries
+
     def instructions(self, vaddr: int, limit: int) -> Iterator[CsInsn]:
         offset = self.file_offset(vaddr)
         code = self.data[offset : offset + limit * 15]
@@ -224,11 +244,12 @@ def register(insn: CsInsn, reg: int) -> str:
     return FULL_REGISTER.get(insn.reg_name(reg), "")
 
 
-def trace_calls(image: Image, entry: int) -> tuple[list[Call], list[Value]]:
+def trace_calls(image: Image, entry: int) -> tuple[list[Call], list[Value]] | None:
     """Follows argument-relative values through one function's straight-line code.
 
     Returns every call with its argument values, and every argument-relative address the
-    function dereferences, computes or passes on.
+    function dereferences, computes or passes on; None for a function that does not return
+    within 400 instructions.
     """
     registers: dict[str, Value | None] = {
         name: Value(name) for name in ARGUMENT_REGISTERS
@@ -320,7 +341,7 @@ def trace_calls(image: Image, entry: int) -> tuple[list[Call], list[Value]]:
                 frame.pop(operand.mem.disp, None)
         for reg in insn.regs_access()[1]:
             registers.pop(register(insn, reg), None)
-    raise LocateError(f"function at {entry:#x} does not return within 400 instructions")
+    return None
 
 
 def follow_class_literal(image: Image, site: int, name: str) -> Call | None:
@@ -358,14 +379,21 @@ def follow_class_literal(image: Image, site: int, name: str) -> Call | None:
     return None
 
 
-def analyse_span_helper(image: Image, address: int) -> SpanHelper:
-    """Checks that `address` is `append_span(document, parent, span, class)` and reads what
-    it calls: set_class(dom, node, class) and append_text(dom, node, span.ptr, span.len)."""
-    calls, accesses = trace_calls(image, address)
+def analyse_span_helper(
+    image: Image, address: int, set_class_slot: int
+) -> SpanHelper | None:
+    """Reads what `append_span(document, parent, span, class)` at `address` calls:
+    set_class(dom, node, class) and append_text(dom, node, span.ptr, span.len).
+
+    Returns None for a function that does not make those two calls, and fails for one that
+    makes them in a way the hook cannot use."""
+    if (trace := trace_calls(image, address)) is None:
+        return None
+    calls, accesses = trace
     set_class = [
         call
         for call in calls
-        if call.slot
+        if call.slot == set_class_slot
         and call.arguments["rcx"] == Value("r8")
         and call.arguments["r8"] == Value("r9")
     ]
@@ -380,10 +408,7 @@ def analyse_span_helper(image: Image, address: int) -> SpanHelper:
         and length.loaded
     ]
     if len(set_class) != 1 or len(append_text) != 1:
-        raise LocateError(
-            f"span helper at {address:#x} has {len(set_class)} set-class and "
-            f"{len(append_text)} append-text calls, want one each"
-        )
+        return None
     (set_class_call,) = set_class
     (append_text_call,) = append_text
     dom = set_class_call.arguments["rdi"]
@@ -445,14 +470,24 @@ def locate(image: Image) -> SpanHelper:
         for name, addresses in literals.items()
     }
 
-    helpers = {call.target for call in uses[SPAN_ANCHOR] if call.slot is None}
-    if len(helpers) != 1:
+    # Views set a message class themselves or leave it to the span helper, so the helper is
+    # found from set_class's callers, not from the classes it is given.
+    slots = {call.slot for calls in uses.values() for call in calls if call.slot}
+    if len(slots) != 1:
         raise LocateError(
-            f"found {len(helpers)} span helpers for `{SPAN_ANCHOR}`, want 1"
+            f"Git block classes are set through {len(slots)} GOT slots, want 1"
         )
-    helper = analyse_span_helper(image, helpers.pop())
+    (set_class_slot,) = slots
+    helpers = [
+        helper
+        for entry in sorted(image.slot_callers(set_class_slot))
+        if (helper := analyse_span_helper(image, entry, set_class_slot))
+    ]
+    if len(helpers) != 1:
+        raise LocateError(f"found {len(helpers)} span helpers, want 1")
+    (helper,) = helpers
 
-    set_class = image.slot_target(helper.set_class_slot)
+    set_class = image.slot_target(set_class_slot)
     for name, calls in uses.items():
         if not any(call.target in (set_class, helper.address) for call in calls):
             raise LocateError(f"no Git block element gets class `{name}` any more")
