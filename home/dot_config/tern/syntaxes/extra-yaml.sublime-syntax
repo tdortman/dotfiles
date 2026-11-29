@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# File names Tern's built-in YAML syntax doesn't claim.
+name: YAML (extra names)
+scope: source.yaml.extra
+file_extensions:
+  - yml.tmpl
+  - yaml.tmpl
+  - .clang-format
+  - .clang-tidy
+  - dot_clang-format
+  - dot_condarc
+contexts:
+  main:
+    - include: scope:source.yaml

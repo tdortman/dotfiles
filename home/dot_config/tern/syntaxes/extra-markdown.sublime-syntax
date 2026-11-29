@@ -1,0 +1,27 @@
+%YAML 1.2
+---
+# File names Tern's built-in Markdown syntax doesn't claim. A leading
+# `---` block is highlighted as YAML front matter.
+name: Markdown (extra names)
+scope: text.html.markdown.extra
+file_extensions:
+  - md.tmpl
+contexts:
+  main:
+    - match: (?=^---\s*$)
+      set: [body, front-matter]
+    - match: ''
+      set: body
+  front-matter:
+    - match: ^(---)\s*$
+      captures:
+        1: punctuation.section.block.begin.frontmatter.markdown
+      embed: scope:source.yaml
+      embed_scope: meta.frontmatter.markdown
+      escape: ^(---)\s*$
+      escape_captures:
+        1: punctuation.section.block.end.frontmatter.markdown
+    - match: ''
+      pop: true
+  body:
+    - include: scope:text.html.markdown

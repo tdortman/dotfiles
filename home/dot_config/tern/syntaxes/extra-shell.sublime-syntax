@@ -1,0 +1,19 @@
+%YAML 1.2
+---
+# File names Tern's built-in shell syntax doesn't claim.
+name: Shell (extra names)
+scope: source.shell.bash.extra
+file_extensions:
+  - sh.tmpl
+  - bash.tmpl
+  - zsh.tmpl
+  - dot_bashrc
+  - dot_profile
+  - dot_zprofile
+  - dot_zshenv
+  - dot_zshenv.tmpl
+  - dot_zshrc
+  - dot_zshrc.tmpl
+contexts:
+  main:
+    - include: scope:source.shell.bash

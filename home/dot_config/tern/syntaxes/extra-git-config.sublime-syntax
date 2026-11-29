@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# File names Tern's built-in Git config syntax doesn't claim.
+name: Git Config (extra names)
+scope: text.git.config.extra
+file_extensions:
+  - dot_gitconfig
+  - dot_gitconfig.tmpl
+contexts:
+  main:
+    - include: scope:text.git.config

@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# File names Tern's built-in PowerShell syntax doesn't claim.
+name: PowerShell (extra names)
+scope: source.powershell.extra
+file_extensions:
+  - ps1.tmpl
+contexts:
+  main:
+    - include: scope:source.powershell

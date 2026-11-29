@@ -1,0 +1,13 @@
+%YAML 1.2
+---
+# File names Tern's built-in JSON syntax doesn't claim.
+name: JSON (extra names)
+scope: source.json.extra
+file_extensions:
+  - json.tmpl
+  - jsonc.tmpl
+  - flake.lock
+  - spack.lock
+contexts:
+  main:
+    - include: scope:source.json

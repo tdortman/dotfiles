@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# File names Tern's built-in INI syntax doesn't claim.
+name: INI (extra names)
+scope: source.ini.extra
+file_extensions:
+  - wrap
+  - Doxyfile
+contexts:
+  main:
+    - include: scope:source.ini

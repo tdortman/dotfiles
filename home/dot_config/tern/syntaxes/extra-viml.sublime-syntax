@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# File names Tern's built-in VimL syntax doesn't claim.
+name: VimL (extra names)
+scope: source.viml.extra
+file_extensions:
+  - dot_vimrc
+contexts:
+  main:
+    - include: scope:source.viml

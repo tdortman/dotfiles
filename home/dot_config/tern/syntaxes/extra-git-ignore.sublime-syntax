@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# File names Tern's built-in Git ignore syntax doesn't claim.
+name: Git Ignore (extra names)
+scope: text.git.ignore.extra
+file_extensions:
+  - dot_gitignore
+  - dot_gitignore_global
+contexts:
+  main:
+    - include: scope:text.git.ignore

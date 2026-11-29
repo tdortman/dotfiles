@@ -1,0 +1,10 @@
+%YAML 1.2
+---
+# File names Tern's built-in TOML syntax doesn't claim.
+name: TOML (extra names)
+scope: source.toml.extra
+file_extensions:
+  - toml.tmpl
+contexts:
+  main:
+    - include: scope:source.toml
