@@ -1,8 +1,10 @@
 /*
  * dark-celestial as Tern 0.9.37 drew it: omp's palette from before its
- * 2026-11-28 refresh, with the theme's colours in omp chats. Tern 0.9.38 draws
- * chat headings, bullets, inline code, links, tool titles and the model name in
- * neutral ink and drops the accent from popovers; these rules undo that.
+ * 2026-11-28 refresh, with the theme's colours in omp chats and the Git block.
+ * Tern 0.9.38 draws chat headings, bullets, inline code, links, tool titles and
+ * the model name in neutral ink, drops the accent from popovers, and turns Git
+ * selections, avatars and the current branch grey or lane-coloured; these
+ * rules undo that.
  *
  * Highlighted code takes its colours from One Dark Pro
  * (https://raw.githubusercontent.com/tdortman/static/main/OneDarkPro.json).
@@ -89,4 +91,63 @@
 	--omp-syntaxType: initial;
 	--omp-syntaxOperator: initial;
 	--omp-syntaxPunctuation: initial;
+}
+
+/* Selected rows in lists, pickers, the Git graph, inspector and diffs. */
+:root {
+	--row-cur: light-dark(rgb(from var(--accent) r g b/10%), rgb(from var(--accent) r g b/14%));
+}
+
+/* 0.9.38 no longer gives avatars per-author colours; use the lane colour. */
+.av-img:not(.has-img) {
+	color: #fff;
+	background: var(--lc, var(--accent-fill));
+}
+
+.kg-av.av-img.head {
+	--av-ring: var(--accent);
+}
+
+.kg-row.sel::before,
+.kg-scroll:focus-within .kg-row.sel::before {
+	background: var(--row-cur);
+}
+
+.kg-chip.head,
+.kg-chip.head:hover {
+	background: var(--accent-fill);
+	box-shadow:
+		inset 0 1px 0 rgb(255 255 255/20%),
+		0 1px 3px rgb(from var(--accent) r g b/35%);
+}
+
+.kg-chip.head:hover {
+	box-shadow:
+		inset 0 1px 0 rgb(255 255 255/20%),
+		0 2px 8px rgb(from var(--accent) r g b/45%);
+}
+
+.kg-chip.tg > .ico,
+.kpk-ref.tg > .ico {
+	color: var(--tg);
+}
+
+.gb-inspector .ki-ref.head,
+.gb-inspector .ki-sha {
+	color: var(--accent-ink);
+}
+
+.ki .ki-ai-btn .ico,
+.ki .ki-ai-btn:hover .ico {
+	color: var(--live);
+}
+
+.ki-wip .ki-aistage .ico {
+	color: var(--accent);
+}
+
+.gb-surface .kd-fic {
+	color: var(--accent-ink);
+	background: rgb(from var(--accent) r g b/9%);
+	box-shadow: inset 0 0 0 1px rgb(from var(--accent) r g b/16%);
 }
