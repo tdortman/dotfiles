@@ -16,9 +16,11 @@
   makeWrapper,
   openssh,
   openssl,
+  patchelf,
   perf,
   perl,
   pipewire,
+  python3,
   requireFile,
   vulkan-loader,
   wayland,
@@ -29,18 +31,23 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "0.9.37";
+  version = "0.9.38";
 
   src = requireFile {
     url = "https://build.stencil.so/tern";
-    hash = "sha256-TvZ+XgUCJWuykpl3aDLVPOviaewyrkvSXd9YNrdHuxM=";
+    hash = "sha256-HvrNX0EmPJ0fbJIQP9PFzwekowv5ojLnHe8pd1VvYSc=";
     name = "Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
   };
 
   nativeBuildInputs = [
+    (python3.withPackages (ps: [
+      ps.capstone
+      ps.typer
+    ]))
     autoPatchelfHook
     desktop-file-utils
     makeWrapper
+    patchelf
     perl
   ];
 
@@ -93,6 +100,15 @@ stdenv.mkDerivation (finalAttrs: {
       my $n = s/\Q$old\E/$new/g;
       die "found $n login PATH literals, want 1\n" unless $n == 1;
     ' $out/lib/tern/tern
+
+    # Draw `code` spans in Git commit messages as inline code chips. locate.py
+    # derives the hook's addresses from this executable and fails the build when
+    # a release changes the code they come from.
+    python3 ${./inline-code/locate.py} $out/lib/tern/tern --output layout.hpp
+    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
+      -o $out/lib/tern/libtern-inline-code.so ${./inline-code/inline_code.cpp}
+    patchelf --add-needed libtern-inline-code.so --add-rpath $out/lib/tern \
+      $out/lib/tern/tern
 
     HOME=$TMPDIR/home $out/lib/tern/tern register
     mkdir -p $out/share
