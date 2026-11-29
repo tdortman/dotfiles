@@ -181,7 +181,6 @@
     download.enabled = true;
     # Replaces the --enableIncomingCallToast CLI flag.
     incomingCalls.toast = true;
-
     # ADR-020 single-window profile switcher: one tray icon, warm sessions.
     # Mutually exclusive with auth.intune.enabled (which is off here).
     multiAccount.enabled = true;
