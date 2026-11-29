@@ -33,6 +33,7 @@
       { "path": "./.omp", "access": "read", "comment": "global_package" },
       { "path": "./references.cuddl", "access": "read", "comment": "global_package" },
       { "path": "~/.cache/omp-tmp", "access": "write", "comment": "global_package" },
+      { "path": "~/.cache/stencil-term", "access": "write", "comment": "global_package" },
       { "path": "~/.cache/tern", "access": "write", "comment": "global_package" },
       { "path": "~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/sh.omp.browser.json", "access": "read", "comment": "global_package" },
       { "path": "~/.config/antigravity/credential-user-scope", "access": "read", "comment": "global_package" },
