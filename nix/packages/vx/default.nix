@@ -73,13 +73,13 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "vx";
-  version = "0.0.5";
+  version = "0.0.6";
 
   src = fetchFromGitHub {
     owner = "vx-lang";
     repo = "Vx";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-H7vvZx9JyVvexZQP0Ae2a6hk3Sh8BioXdmTTIWkp2Sk=";
+    hash = "sha256-87Fwl5FShDPBAmVnMgMgdUzpxVLDvFbOuradqkZSndY=";
   };
 
   nativeBuildInputs = [
@@ -98,7 +98,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     zlib
   ];
 
-  cargoHash = "sha256-8A50R9zP7MZkz/x6YeVUmKUcXQDZVkiLGRov1qMsLRE=";
+  cargoHash = "sha256-nFMxz7VPhi+CXEhrgAtDO+MaT0/YDk6PQS/Vqh14oYY=";
   env = lib.optionalAttrs cudaSupport { CUDA_HOME = cudaHome; };
   # The upstream suite JITs programs through clang and needs the source checkout layout.
   doCheck = false;
