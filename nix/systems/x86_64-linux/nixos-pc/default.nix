@@ -137,7 +137,12 @@
                 export GHIDRA_INSTALL_DIR="${pkgs.ghidra}/lib/ghidra"
                 export JAVA_HOME="${pkgs.jdk25}/lib/openjdk"
                 export LD_LIBRARY_PATH="${
-                  lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]
+                  lib.makeLibraryPath [
+                    pkgs.stdenv.cc.cc.lib
+                    # Bun.secrets dlopens libsecret and glib by soname.
+                    pkgs.libsecret
+                    pkgs.glib
+                  ]
                 }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
               '';
             in
