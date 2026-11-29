@@ -113,6 +113,7 @@
         nerd-fonts.caskaydia-mono
         nerd-fonts.fira-code
         noto-fonts-cjk-sans
+        vista-fonts
       ];
     };
 
