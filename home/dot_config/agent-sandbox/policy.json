@@ -275,7 +275,7 @@
       ],
       "deny": [
         { "methods": ["GET"], "url": "https://*.advertising.amazon.dev/**", "port": 443, "comment": "global" },
-        { "methods": ["POST"], "url": "https://*.ingest.us.sentry.io/api/*/envelope", "port": 443, "comment": "global" },
+        { "methods": ["POST"], "url": "https://*.ingest.*.sentry.io/**", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://ab.chatgpt.com/otlp", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml", "port": 443, "comment": "global_package" },
         { "methods": ["POST"], "url": "https://chatgpt.com/backend-api/codex/analytics-events/events", "port": 443, "comment": "global" },
