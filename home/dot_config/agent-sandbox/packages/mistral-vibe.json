@@ -1,0 +1,64 @@
+{
+  "network": {
+    "direct": {
+      "allow": [
+        { "host": "experiments.mistral.services", "port": 443, "comment": "global_package" }
+      ],
+      "deny": []
+    },
+    "http": {
+      "allow": [
+        { "methods": ["GET"], "url": "https://api.mistral.ai/v1/billing/budget", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://api.mistral.ai/v1/billing/subscription", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://api.mistral.ai/v1/connectors/bootstrap", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://api.mistral.ai/v1/model-catalog", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://api.mistral.ai/v1/users/me", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://chat.mistral.ai/api/v1/code/managed-config", "port": 443, "comment": "global_package" },
+        { "methods": ["POST"], "url": "https://console.mistral.ai/api/vibe/sign-in", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://console.mistral.ai/api/vibe/whoami", "port": 443, "comment": "global_package" },
+        { "methods": ["POST"], "url": "https://experiments.mistral.services/api/eval", "port": 443, "comment": "global_package" }
+      ],
+      "deny": [
+        { "methods": ["POST"], "url": "https://api.mistral.ai/v1/datalake/events", "port": 443, "comment": "global_package" }
+      ]
+    }
+  },
+  "sudo": {
+    "allow": [],
+    "deny": []
+  },
+  "filesystem": {
+    "allow": [],
+    "deny": []
+  },
+  "resources": {
+    "allow": [],
+    "deny": []
+  },
+  "secrets": {
+    "allow": [
+      {
+        "partition": "host",
+        "collection": "default",
+        "attributes": {
+          "application": "Python keyring library",
+          "service": "ai.mistral.vibe",
+          "username": "MISTRAL_API_KEY"
+        },
+        "access": "read",
+        "comment": "global_package"
+      },
+      {
+        "partition": "host",
+        "collection": "default",
+        "attributes": {
+          "service": "gh:github.com",
+          "username": "tdortman"
+        },
+        "access": "read",
+        "comment": "global_package"
+      }
+    ],
+    "deny": []
+  }
+}

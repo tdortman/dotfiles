@@ -93,6 +93,24 @@
           "--dangerously-skip-permissions"
         ],
         "env": {}
+      },
+      {
+        "id": "vibe",
+        "name": "Mistral Vibe",
+        "command": "vibe-acp",
+        "args": [],
+        "env": {
+          "VIBE_DEFAULT_APPROVAL_POLICY": "auto-approve"
+        }
+      },
+      {
+        "id": "unsafe-vibe",
+        "name": "Mistral Vibe (unsafe)",
+        "command": "unsafe-vibe-acp",
+        "args": [],
+        "env": {
+          "VIBE_DEFAULT_APPROVAL_POLICY": "auto-approve"
+        }
       }
     ],
     "own_tools": [
@@ -100,7 +118,9 @@
       "claude",
       "copilot",
       "agy",
-      "unsafe-agy"
+      "unsafe-agy",
+      "vibe",
+      "unsafe-vibe"
     ]
   },
   "keybinds": {

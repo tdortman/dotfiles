@@ -134,6 +134,23 @@
             "~/.local/state/omp"
           ];
         }
+        {
+          package = pkgs.custom.mistral-vibe;
+
+          binaries = [
+            {
+              launchArgs.sandboxed = [ "--auto-approve" ];
+              name = "vibe";
+            }
+            "vibe-acp"
+            "vibe-app-server"
+          ];
+
+          readwriteDirs = [
+            "~/.vibe"
+            "~/.local/state/mistralai-vibe-harness"
+          ];
+        }
       ];
 
     policy = {
