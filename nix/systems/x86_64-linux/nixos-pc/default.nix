@@ -154,7 +154,10 @@
         }
       ];
 
-    policy.dbus.enable = true;
+    policy = {
+      dbus.enable = true;
+      pauseClockWhileFrozen = true;
+    };
 
     readonlyDirs = [
       "~/.local/bin"

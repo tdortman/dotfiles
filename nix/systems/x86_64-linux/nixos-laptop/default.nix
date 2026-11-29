@@ -136,6 +136,11 @@
         }
       ];
 
+    policy = {
+      dbus.enable = true;
+      pauseClockWhileFrozen = true;
+    };
+
     readonlyDirs = [
       "~/.local/bin"
       "/lib64"
