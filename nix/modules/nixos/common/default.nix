@@ -259,6 +259,14 @@
     systemd.services.bootvine = {
       after = [ "systemd-vconsole-setup.service" ];
       wants = [ "systemd-vconsole-setup.service" ];
+
+      # A switch re-pulls this via sysinit.target; kmscon would then steal DRM master from kwin.
+      serviceConfig.ExecCondition = pkgs.writeShellScript "bootvine-only-during-boot" ''
+        case "$(${config.systemd.package}/bin/systemctl is-system-running)" in
+          initializing | starting) exit 0 ;;
+        esac
+        exit 1
+      '';
     };
 
     time.timeZone = "Europe/Berlin";
