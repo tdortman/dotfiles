@@ -44,8 +44,7 @@ html.tn-themed {
 	--tk-inserted: #89ca78;
 	--tk-deleted: #ef596f;
 
-	.sf-chat-reader,
-	.sf-chat-spine {
+	.sf-region:is(.sf-chat-reader, .sf-chat-spine, .sf-chat-console) {
 		--omp-mdHeading: var(--classic-heading);
 		--omp-mdListBullet: var(--classic-bullet);
 		--omp-mdCode: var(--classic-code);
