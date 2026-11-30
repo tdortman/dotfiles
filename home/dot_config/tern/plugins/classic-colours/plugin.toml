@@ -1,0 +1,9 @@
+schema = 1
+id = "classic-colours"
+name = "Classic colours"
+version = "0.1.0"
+description = "Tern 0.9.37's colours in omp chats, popovers, highlighted code and the Git block."
+# The host entry makes the session daemon load the plugin, which sends its
+# styles to windows attached from other devices.
+host = "host.luau"
+styles = ["classic.css"]
