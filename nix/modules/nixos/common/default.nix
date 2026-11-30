@@ -149,12 +149,11 @@
         dates = "weekly";
       };
 
-      optimise = {
-        automatic = true;
-        dates = [ "00:00" ];
-      };
-
       settings = {
+        # Dedupe on arrival: a nightly optimise rename()s files inside store
+        # paths that running apps watch, and 1Password exits when that happens.
+        auto-optimise-store = true;
+
         experimental-features = [
           "nix-command"
           "flakes"
