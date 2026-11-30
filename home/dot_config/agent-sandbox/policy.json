@@ -319,6 +319,7 @@
       { "path": "/run/user/1000/agent-sandbox-dbus.*/system.sock", "access": "write", "comment": "global" },
       { "path": "/run/utmp", "access": "read", "comment": "global" },
       { "path": "/run/wrappers/wrappers.*/agent-sandbox-enter", "access": "all", "comment": "global" },
+      { "path": "/var/cache/fontconfig/", "access": "read", "comment": "global" },
       { "path": "/var/lib/flatpak/exports/share/mime", "access": "read", "comment": "global" },
       { "path": "/var/tmp", "access": "read_write", "comment": "global" },
       { "path": "./**/.clang-format", "access": "read_write", "comment": "global" },
