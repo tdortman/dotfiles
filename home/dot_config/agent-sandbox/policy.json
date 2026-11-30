@@ -79,6 +79,7 @@
         { "methods": ["POST"], "url": "https://api.mistral.ai/v1/chat/completions", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://api.mistral.ai/v1/models", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://api.openai.com/v1/live", "port": 443, "comment": "global" },
+        { "methods": ["GET"], "url": "https://api.openalex.org/works", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://api.pinference.ai/api/v1/chat/completions", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://api.semanticscholar.org/", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://api.typesafe.ai/v1/models", "port": 443, "comment": "global" },
