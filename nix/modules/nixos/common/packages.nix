@@ -44,6 +44,7 @@
       git
       git-filter-repo
       git-lfs
+      glab
       gtk3
       gtk4
       hex
