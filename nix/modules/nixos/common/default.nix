@@ -253,7 +253,106 @@
       };
     };
 
-    services.bootvine.enable = true;
+    services.bootvine = {
+      enable = true;
+
+      # The dark-celestial-0937 palette that Tern and omp use.
+      settings.colors =
+        let
+          base = "#0b0c0f";
+          blue = "#26bbd9";
+          cyan = "#25b0bc";
+          darkGray = "#48494c";
+          dimGray = "#5c5e60";
+          gray = "#707275";
+          green = "#27d797";
+          peach = "#fab795";
+          pink = "#e95678";
+          primary = "#e95378";
+          purple = "#b877db";
+          red = "#f43e5c";
+          surface = "#2e303e";
+          teal = "#21bfc2";
+          text = "#d5d8da";
+        in
+        {
+          failures = {
+            log = gray;
+            overflow = dimGray;
+            reason = text;
+            rule = surface;
+            title = red;
+            unit = red;
+          };
+
+          footer = {
+            done = green;
+            failed = red;
+            no-failures = gray;
+            rule = surface;
+            running = peach;
+            waiting = blue;
+          };
+
+          header = {
+            generation-background = blue;
+            host-background = primary;
+            kernel-background = teal;
+            origin = text;
+            segment-text = base;
+            separators = darkGray;
+            system-background = purple;
+            total-time = gray;
+          };
+
+          password = {
+            backdrop = darkGray;
+            checking = gray;
+            frame = primary;
+            hint = dimGray;
+            message = text;
+            rejected = red;
+          };
+
+          stages = {
+            branches = darkGray;
+            current = text;
+            failed-count = red;
+            finished-label = gray;
+            finished-time = green;
+            unit-count = gray;
+          };
+
+          timeline = {
+            axis = darkGray;
+            failed = red;
+            finished = green;
+            finished-label = gray;
+            milestone = green;
+            queued-bar = dimGray;
+            rule = surface;
+            running = peach;
+            running-label = text;
+            title = pink;
+          };
+
+          tree = {
+            branches = darkGray;
+            columns = darkGray;
+            current-stage = peach;
+            failed-unit = red;
+            finished-marker = green;
+            finished-unit = dimGray;
+            overflow = gray;
+            reached-stage = green;
+            running-marker = peach;
+            running-unit = text;
+            target = cyan;
+            waiting-marker = blue;
+            waiting-unit = gray;
+          };
+        };
+    };
 
     systemd.services.bootvine = {
       after = [ "systemd-vconsole-setup.service" ];
