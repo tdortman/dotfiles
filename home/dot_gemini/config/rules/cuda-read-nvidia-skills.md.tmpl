@@ -1,0 +1,6 @@
+---
+trigger: model_decision
+description: "Apply when writing or changing CUDA source (.cu, .cuh) or CUDA host code."
+---
+
+{{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/cuda-read-nvidia-skills.md") "" -}}
