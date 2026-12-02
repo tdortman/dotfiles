@@ -36,11 +36,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795991069,
-        "narHash": "sha256-0dyPTCc0f6jNBLq952gVZnUpwcIzNSCDxZHFk6g4cLc=",
+        "lastModified": 1796241759,
+        "narHash": "sha256-rbU/qoyhI01g3dY2SyLABlMmkmderrjLxhZZidGNQVg=",
         "owner": "tdortman",
         "repo": "agent-sandbox",
-        "rev": "3e2363c0934ce68e45b41036f3a4a252d903d8d8",
+        "rev": "1126509446e6b2aef7620738c823c6dc6deef94a",
         "type": "github"
       },
       "original": {
@@ -60,11 +60,11 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1796147230,
-        "narHash": "sha256-/NSeY86iNbPc3mBCgr+egDb1Nm48Coz4Uyy+hHyIodo=",
+        "lastModified": 1796242872,
+        "narHash": "sha256-pG3ZNAY7Ykp6zJqF9mZpTuLOSLmOqwjK5u0nFeFs4H8=",
         "ref": "refs/heads/main",
-        "rev": "96fd38e7edd9664b87f1eadc89783d087a299c8a",
-        "revCount": 171,
+        "rev": "1859abddbea460686ce12e84581a3ef2116190fe",
+        "revCount": 195,
         "type": "git",
         "url": "https://codeberg.org/wvhulle/bootvine"
       },
@@ -691,11 +691,11 @@
     },
     "nixpkgs-master": {
       "locked": {
-        "lastModified": 1796230435,
-        "narHash": "sha256-dC8EdUgwVaa37HaXoX4V+KTjKu9iPjlfmmCri/+RZFE=",
+        "lastModified": 1796249603,
+        "narHash": "sha256-mS63dggEIgFrDwBJjbxBzvjZ/wjMK/3dNX7JEmxDJ9o=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "0ad9fb88e1c1ce715d1b0b2ea73b02074eb3a87c",
+        "rev": "685c3e2f95c949b4d0dec68f37ae7e74b7ec95ae",
         "type": "github"
       },
       "original": {
