@@ -99,7 +99,12 @@
         nixos-boot = "nh os boot";
         nixos-switch = "nh os switch";
         packages-update = "nix run $NH_FLAKE#update";
-        update = "flake-update && packages-update && nixos-switch";
+
+        update =
+          "flake-update && packages-update && nixos-switch"
+          + lib.optionalString (
+            config.networking.hostName == "nixos-pc"
+          ) " && nix run $NH_FLAKE#push-laptop-cache";
       };
     };
 
@@ -167,6 +172,7 @@
           "https://agent-sandbox.cachix.org"
           "https://codex-desktop-linux.cachix.org"
           "https://oh-my-pi.cachix.org"
+          "https://tdortman.cachix.org"
         ];
 
         extra-trusted-public-keys = [
@@ -177,6 +183,7 @@
           "agent-sandbox.cachix.org-1:x7WgdtZjoPgbKdyk5oxP2QvN7B3SfuHmGvXKJ8xtTu0="
           "codex-desktop-linux.cachix.org-1:nX/xy6AdK9hQE24A8ALGjkCKj2ObFmcnemiL5Cid4nk="
           "oh-my-pi.cachix.org-1:FRLFzcZnCIB2GfSpDkgHsl8uGa1zDrx1F+bBlVIy7Wo="
+          "tdortman.cachix.org-1:dDI2moEGutVCjPz1osp4Qwq8Nczq8Bc7BOsvADJJ/oE="
         ];
 
         http-connections = 25; # Throttle parallel socket pool to prevent CDN resets
