@@ -361,34 +361,36 @@
         };
     };
 
-    systemd.services.bootvine = {
-      after = [ "systemd-vconsole-setup.service" ];
-      wants = [ "systemd-vconsole-setup.service" ];
+    systemd.services = {
+      bootvine = {
+        after = [ "systemd-vconsole-setup.service" ];
+        wants = [ "systemd-vconsole-setup.service" ];
 
-      # A switch re-pulls this via sysinit.target; kmscon would then steal DRM master from kwin.
-      serviceConfig.ExecCondition = pkgs.writeShellScript "bootvine-only-during-boot" ''
-        case "$(${config.systemd.package}/bin/systemctl is-system-running)" in
-          initializing | starting) exit 0 ;;
-        esac
-        exit 1
-      '';
+        # A switch re-pulls this via sysinit.target; kmscon would then steal DRM master from kwin.
+        serviceConfig.ExecCondition = pkgs.writeShellScript "bootvine-only-during-boot" ''
+          case "$(${config.systemd.package}/bin/systemctl is-system-running)" in
+            initializing | starting) exit 0 ;;
+          esac
+          exit 1
+        '';
+      };
+
+      # kmscon asks for tty12 once and then waits for the kernel's switch signal. logind resetting
+      # the session's VT during shutdown can drop that pending switch, leaving kmscon blank and the
+      # session's VT showing systemd's log. Switching first lets kmscon find tty12 already in front.
+      bootvine-shutdown.serviceConfig.ExecStartPre = [
+        "-${pkgs.writeShellScript "bootvine-bring-tty12-forward" ''
+          for try in $(${pkgs.coreutils}/bin/seq 50); do
+            if ${pkgs.coreutils}/bin/timeout 0.2 ${pkgs.kbd}/bin/chvt 12; then
+              echo "tty12 in front after $try tries"
+              exit 0
+            fi
+          done
+          echo "tty12 still not in front after 10s" >&2
+          exit 1
+        ''}"
+      ];
     };
-
-    # kmscon asks for tty12 once and then waits for the kernel's switch signal. logind resetting
-    # the session's VT during shutdown can drop that pending switch, leaving kmscon blank and the
-    # session's VT showing systemd's log. Switching first lets kmscon find tty12 already in front.
-    systemd.services.bootvine-shutdown.serviceConfig.ExecStartPre = [
-      "-${pkgs.writeShellScript "bootvine-bring-tty12-forward" ''
-        for try in $(${pkgs.coreutils}/bin/seq 50); do
-          if ${pkgs.coreutils}/bin/timeout 0.2 ${pkgs.kbd}/bin/chvt 12; then
-            echo "tty12 in front after $try tries"
-            exit 0
-          fi
-        done
-        echo "tty12 still not in front after 10s" >&2
-        exit 1
-      ''}"
-    ];
 
     time.timeZone = "Europe/Berlin";
 

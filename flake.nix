@@ -194,10 +194,7 @@
       url = "github:kunobi-ninja/kache/v2.1.0";
     };
 
-    llm-agents = {
-      url = "github:numtide/llm-agents.nix";
-    };
-
+    llm-agents.url = "github:numtide/llm-agents.nix";
     nix-flatpak.url = "github:gmodena/nix-flatpak/?ref=latest";
 
     nix-index-database = {
