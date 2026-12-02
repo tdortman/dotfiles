@@ -323,5 +323,10 @@
       [Service]
       TimeoutStopSec=5s
     '';
+
+    # Apps launched from KDE run in transient app-*.service/scope units that get
+    # the 90s default. Tern's launcher unit holds its daemon and every shell
+    # (interactive zsh ignores SIGTERM), so shutdown waited out the full 90s.
+    systemd.user.settings.Manager.DefaultTimeoutStopSec = 10;
   };
 }
