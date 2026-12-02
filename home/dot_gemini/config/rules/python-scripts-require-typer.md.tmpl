@@ -1,7 +1,7 @@
 ---
 trigger: glob
 globs: "*.py"
-description: "Standalone Python scripts use Typer, not argparse."
+description: "Prefer Typer over argparse in standalone Python scripts unless the repo already has its own conventions."
 ---
 
 {{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/python-scripts-require-typer.md") "" -}}
