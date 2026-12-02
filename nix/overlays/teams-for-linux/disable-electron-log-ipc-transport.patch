@@ -1,0 +1,16 @@
+--- a/app/config/logger.js
++++ b/app/config/logger.js
+@@ -28,6 +28,13 @@
+       console.debug(
+         `Initialising logger with config: ${JSON.stringify(config)}`,
+       );
++      // electron-log enables its IPC transport when app.isPackaged is false,
++      // i.e. whenever a distro's shared electron runs app.asar. Once a
++      // window's frame is disposed (renderers die first on shutdown), every
++      // send makes Electron emit a warning, Node prints it through the
++      // console.error assigned below, and that log line is sent again: an
++      // endless loop that starves the event loop so app.quit() never finishes.
++      log.transports.ipc.level = false;
+       mergeWith(log, config, (obj, src) =>
+         typeof obj === "function" ? Object.assign(obj, src) : undefined,
+       );

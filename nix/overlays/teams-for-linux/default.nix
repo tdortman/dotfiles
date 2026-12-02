@@ -13,6 +13,9 @@ prev: {
       # Teams' ignorable "sign in again" banner (click = in-app recovery)
       # instead of an automatic reload into the account picker.
       ./no-silent-auth-recovery-reload.patch
+      # On every shutdown the main process spins in a warning -> log -> IPC
+      # loop and holds the session for the full 90s stop timeout until SIGKILL.
+      ./disable-electron-log-ipc-transport.patch
     ];
   });
 }
