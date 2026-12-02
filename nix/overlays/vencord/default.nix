@@ -32,7 +32,7 @@ final: prev: {
 
       preBuild = ''
         mkdir -p src/userplugins
-        cp -r ${./emojiPickerRefocus} src/userplugins/emojiPickerRefocus
+        cp -r ${./plugins}/*/ src/userplugins/
       '';
     }
   );
