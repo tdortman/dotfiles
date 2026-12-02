@@ -63,7 +63,7 @@
         '';
 
         font = "${pkgs.custom.comic-code-nerd-font}/share/fonts/opentype/ComicCodeLigaturesNerdFontMono-Regular.otf";
-        fontSize = 32;
+        fontSize = 30;
       };
     };
 
