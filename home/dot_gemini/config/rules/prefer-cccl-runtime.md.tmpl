@@ -1,0 +1,6 @@
+---
+trigger: model_decision
+description: "Apply when writing or changing CUDA host code that creates streams or events, allocates or copies device memory, or launches kernels."
+---
+
+{{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/prefer-cccl-runtime.md") "" -}}
