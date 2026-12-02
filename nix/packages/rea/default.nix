@@ -83,7 +83,7 @@ let
       inherit (pins.build.mitmproxy) version;
       src = fetchPin pins.build.mitmproxy;
       # The nixpkgs patches target the release it ships.
-      patches = [ ];
+      patches = lib.optionals (old.version == pins.build.mitmproxy.version) old.patches;
       # 12.3 replaced zstandard with backports-zstd, which nixpkgs follows.
       dependencies = old.dependencies ++ [ mitmproxyPythonPackages.zstandard ];
     })

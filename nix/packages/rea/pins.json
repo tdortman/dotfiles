@@ -1,5 +1,5 @@
 {
-  "version": "6.10.1",
+  "version": "7.0.0",
   "jdk": "25",
   "build": {
     "aioquic": {
@@ -13,14 +13,14 @@
       "hash": "sha256-LCzXdts8H2oJe6QYkiN4rDZJyt1ehEpvXwiK5iinvmc="
     },
     "jadx-headless-mcp": {
-      "version": "0.7.1",
-      "url": "https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar",
-      "hash": "sha256-bl6s9QC2QpK/tzxJeXwZWPbuRGRuQ+hoA5rn/rVz/3U="
+      "version": "0.8.0",
+      "url": "https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.8.0/jadx-headless-mcp-0.8.0-all.jar",
+      "hash": "sha256-S5oBwjhFwSPCF4QBgtK18sJqfKIN7D0IgQsxD8gKI3I="
     },
     "mitmproxy": {
-      "version": "12.2.3",
-      "url": "https://github.com/mitmproxy/mitmproxy/archive/refs/tags/v12.2.3.tar.gz",
-      "hash": "sha256-OQc/QUzbmgv0OLh12g55uzBry30TMbWAdjiG9Qn3jBs="
+      "version": "12.3.1",
+      "url": "https://github.com/mitmproxy/mitmproxy/archive/refs/tags/v12.3.1.tar.gz",
+      "hash": "sha256-aZ1hVhzyDzdP1lSjCvwOgq9gmXax9YnELhgJIQ62+Js="
     },
     "sigrok-cli": {
       "version": "0.7.2",
