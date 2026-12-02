@@ -1,16 +1,20 @@
 #!/usr/bin/env nix-shell
 #!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix
 
-# Usage: update-github-release.sh <package> <owner/repo> <attr>=<output>...
+# Usage: update-github-release.sh [--tag <regex>] <name> <owner/repo> <attr>=<output>...
 #
-# Bumps nix/packages/<package>/default.nix to the newest GitHub release of
-# <owner/repo> (tagged v<version>), then refreshes every `<attr> = "...";` hash
-# from the flake output it pins, in the order given: `hash=src`,
-# `vendorHash=goModules`, `cargoHash=cargoDeps`.
+# Bumps nix/packages/<name>/default.nix, or the overlay in
+# nix/overlays/<name>/default.nix that overrides `pkgs.<name>`, to the newest
+# version of <owner/repo>, then refreshes every `<attr> = "...";` hash from the
+# output it pins, in the order given: `hash=src`, `vendorHash=goModules`,
+# `cargoHash=cargoDeps`. An attr given more than once (`hash=src
+# hash=pnpmDeps`) maps to its lines in file order.
 #
-# The version comes from the `releases/latest` redirect, which is not behind
-# the rate-limited API. Each hash is read back from a build against a fake one,
-# so it works for any fetcher.
+# By default the version comes from the `releases/latest` redirect, which is
+# not behind the rate-limited API and must be tagged v<version>. With --tag it
+# is the newest tag the whole <regex> (bash ERE) matches, taking its first
+# capture group as the version, or the whole tag without one. Each hash is read
+# back from a build against a fake one, so it works for any fetcher.
 #
 # nix-update is not used: after every rewrite it re-evaluates the flake from a
 # store path with read-only nix-instantiate, and evaluating this flake copies
@@ -20,30 +24,67 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+tag_pattern=
+if [[ ${1-} == --tag ]]; then
+  tag_pattern=$2
+  shift 2
+fi
 package=$1
 repo=$2
 shift 2
 
-path=nix/packages/$package/default.nix
+if [[ -f nix/packages/$package/default.nix ]]; then
+  path=nix/packages/$package/default.nix
+  target=.#$package
+elif [[ -f nix/overlays/$package/default.nix ]]; then
+  path=nix/overlays/$package/default.nix
+  target=.#pkgs.$(nix eval --raw --impure --expr builtins.currentSystem).nixpkgs.$package
+else
+  echo "error: neither nix/packages/$package nor nix/overlays/$package exists" >&2
+  exit 1
+fi
 fake_hash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 
-# Replaces the value of the only `<attr> = "...";` line in the package.
+# Each attr needs one `<attr> = "...";` line per spec that names it.
+declare -A lines=([version]=1)
+for spec in "$@"; do
+  attr=${spec%%=*}
+  lines[$attr]=$((${lines[$attr]:-0} + 1))
+done
+
+# Replaces the value of the <n>th (default: first) `<attr> = "...";` line.
 set_attr() {
-  if [[ $(grep -cE "^[[:space:]]*$1 = \"[^\"]*\";$" "$path") != 1 ]]; then
-    echo "error: expected exactly one \`$1 = \"...\";\` line in $path" >&2
+  local pattern="^[[:space:]]*$1 = \"[^\"]*\";$" line
+  if [[ $(grep -cE "$pattern" "$path") != "${lines[$1]}" ]]; then
+    echo "error: expected ${lines[$1]} \`$1 = \"...\";\` line(s) in $path" >&2
     return 1
   fi
-  sed -i -E "s|^([[:space:]]*$1 = \")[^\"]*(\";)$|\1$2\2|" "$path"
+  line=$(grep -nE "$pattern" "$path" | sed -n "${3:-1}p" | cut -d: -f1)
+  sed -i -E "${line}s|^([[:space:]]*$1 = \")[^\"]*(\";)$|\1$2\2|" "$path"
 }
 
 old_version=$(sed -nE 's/^[[:space:]]*version = "([^"]+)";$/\1/p' "$path")
 
-release=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
-if [[ "$release" != */releases/tag/v* ]]; then
-  echo "error: $repo has no latest release tagged v<version> (got $release)" >&2
-  exit 1
+if [[ -n "$tag_pattern" ]]; then
+  new_version=$(
+    git ls-remote --tags --refs "https://github.com/$repo" | while read -r _ ref; do
+      if [[ ${ref#refs/tags/} =~ ^($tag_pattern)$ ]]; then
+        echo "${BASH_REMATCH[2]:-${BASH_REMATCH[1]}}"
+      fi
+    done | sort -V | tail -n1
+  )
+  if [[ -z "$new_version" ]]; then
+    echo "error: no tag of $repo matches $tag_pattern" >&2
+    exit 1
+  fi
+else
+  release=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest")
+  if [[ "$release" != */releases/tag/v* ]]; then
+    echo "error: $repo has no latest release tagged v<version> (got $release); pass --tag" >&2
+    exit 1
+  fi
+  new_version=${release##*/v}
 fi
-new_version=${release##*/v}
 
 if [[ "$new_version" == "$old_version" ]]; then
   echo "$package is already up to date at $old_version"
@@ -60,22 +101,24 @@ trap 'cp "$backup" "$path"; rm -f "$backup"' EXIT
 
 set_attr version "$new_version"
 
+declare -A seen=()
 for spec in "$@"; do
   attr=${spec%%=*}
   output=${spec#*=}
+  seen[$attr]=$((${seen[$attr]:-0} + 1))
 
-  set_attr "$attr" "$fake_hash"
+  set_attr "$attr" "$fake_hash" "${seen[$attr]}"
   # The build is expected to fail on the fake hash; only the hash it reports
   # decides success.
-  log=$(nix build --no-link ".#$package.$output" 2>&1 || true)
+  log=$(nix build --no-link "$target.$output" 2>&1 || true)
   hash=$(sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' <<<"$log" | head -n1)
   if [[ -z "$hash" ]]; then
     echo "$log" >&2
-    echo "error: cannot determine $attr from .#$package.$output" >&2
+    echo "error: cannot determine $attr from $target.$output" >&2
     exit 1
   fi
-  set_attr "$attr" "$hash"
-  echo "  $attr: $hash"
+  set_attr "$attr" "$hash" "${seen[$attr]}"
+  echo "  $attr ($output): $hash"
 done
 
 trap - EXIT

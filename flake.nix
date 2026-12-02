@@ -118,7 +118,7 @@
                 found=false
                 exit_code=0
 
-                for updater in "$repo_root"/nix/packages/*/update.sh; do
+                for updater in "$repo_root"/nix/{packages,overlays}/*/update.sh; do
                   [[ -f "$updater" ]] || continue
                   found=true
                   name=$(basename "$(dirname "$updater")")
@@ -130,7 +130,7 @@
                 done
 
                 if ! $found; then
-                  echo "error: no update scripts found under $repo_root/nix/packages" >&2
+                  echo "error: no update scripts found under $repo_root/nix/packages or nix/overlays" >&2
                   exit 1
                 fi
 
