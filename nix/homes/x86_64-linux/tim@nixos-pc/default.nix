@@ -196,42 +196,52 @@
     "XKB_DEFAULT_OPTIONS="
   ];
 
-  xdg.configFile."teams-for-linux/config.json".text = builtins.toJSON {
-    auth = {
-      # Clicking Teams' stale "sign in again" banner recovers in-app, keeping
-      # ESTSAUTHPERSISTENT so it is a one-click re-login from the account picker
-      # (the overlay drops the automatic reload, so the banner can be ignored).
-      reauthRecovery.enabled = true;
-      # Electron/Chromium on Linux has no native FIDO2 backend
-      # (electron/electron#24573), so teams-for-linux ships an opt-in
-      # monkey-patch that shells out to the fido2-tools binaries.
-      webauthn.enabled = true;
+  xdg.configFile = {
+    # powerdevil's libddcutil hammers the Odyssey G7 with DDC/CI brightness
+    # reads and writes right as it wakes from standby, and its controller can
+    # wedge until unplugged. The ddcutil CLI (display-layout) is unaffected.
+    "ddcutil/ddcutilrc".text = ''
+      [libddcutil]
+      options: --ignore-mmid SAM-LC27G7xT-4188
+    '';
+
+    "teams-for-linux/config.json".text = builtins.toJSON {
+      auth = {
+        # Clicking Teams' stale "sign in again" banner recovers in-app, keeping
+        # ESTSAUTHPERSISTENT so it is a one-click re-login from the account picker
+        # (the overlay drops the automatic reload, so the banner can be ignored).
+        reauthRecovery.enabled = true;
+        # Electron/Chromium on Linux has no native FIDO2 backend
+        # (electron/electron#24573), so teams-for-linux ships an opt-in
+        # monkey-patch that shells out to the fido2-tools binaries.
+        webauthn.enabled = true;
+      };
+
+      # Taskbar + KDE JobView progress bars and a completion notification.
+      download.enabled = true;
+      # Replaces the --enableIncomingCallToast CLI flag.
+      incomingCalls.toast = true;
+
+      # Brio 100 does 1920x1080@30 MJPEG but Teams' getUserMedia asks 720p.
+      # Force 1080p capture
+      media.camera.resolution = {
+        enabled = true;
+        height = 1080;
+        mode = "override";
+        width = 1920;
+      };
+
+      # ADR-020 single-window profile switcher: one tray icon, warm sessions.
+      # Mutually exclusive with auth.intune.enabled (which is off here).
+      multiAccount.enabled = true;
+
+      # [name, value] pairs; a bare string is a valueless switch.
+      performance.electronCLIFlags = [
+        [
+          "enable-blink-features"
+          "MiddleClickAutoscroll"
+        ]
+      ];
     };
-
-    # Taskbar + KDE JobView progress bars and a completion notification.
-    download.enabled = true;
-    # Replaces the --enableIncomingCallToast CLI flag.
-    incomingCalls.toast = true;
-
-    # Brio 100 does 1920x1080@30 MJPEG but Teams' getUserMedia asks 720p.
-    # Force 1080p capture
-    media.camera.resolution = {
-      enabled = true;
-      height = 1080;
-      mode = "override";
-      width = 1920;
-    };
-
-    # ADR-020 single-window profile switcher: one tray icon, warm sessions.
-    # Mutually exclusive with auth.intune.enabled (which is off here).
-    multiAccount.enabled = true;
-
-    # [name, value] pairs; a bare string is a valueless switch.
-    performance.electronCLIFlags = [
-      [
-        "enable-blink-features"
-        "MiddleClickAutoscroll"
-      ]
-    ];
   };
 }
