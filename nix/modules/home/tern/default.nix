@@ -93,16 +93,26 @@ in
     };
 
     xdg = {
-      # Tern's Start at login entry only starts the daemon; a window also starts it.
-      configFile."autostart/so.stencil.tern.login.desktop" = lib.mkIf cfg.autoStart {
-        text = ''
-          [Desktop Entry]
-          Type=Application
-          Name=Tern
-          Exec=tern
-          NoDisplay=true
-          X-GNOME-Autostart-enabled=true
-        '';
+      configFile = {
+        # Tern's Start at login entry only starts the daemon; a window also starts it.
+        "autostart/so.stencil.tern.login.desktop" = lib.mkIf cfg.autoStart {
+          text = ''
+            [Desktop Entry]
+            Type=Application
+            Name=Tern
+            Exec=tern
+            NoDisplay=true
+            X-GNOME-Autostart-enabled=true
+          '';
+        };
+
+        # Tern refuses a sheet's url() that leads out of its plugin's directory,
+        # so each plugin links whole, icons included.
+        "tern/plugins/material-file-icons".source =
+          "${pkgs.custom.tern-material-icons}/material-file-icons";
+
+        "tern/plugins/material-folder-icons".source =
+          "${pkgs.custom.tern-material-icons}/material-folder-icons";
       };
 
       desktopEntries = {
