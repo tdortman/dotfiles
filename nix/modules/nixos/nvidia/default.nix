@@ -176,6 +176,12 @@ in
                     name = "nvidia-modeset-frl-lost-link-retrain.patch";
                     url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/1b44dad507dc506a57be67f70f5c1e2793bc5d04.patch";
                   })
+
+                  # The driver forces the kernel's suspend VT switch, so fbcon on
+                  # the Intel console relights every screen while the hibernation
+                  # image is written and again for ~3 s at wake before KWin turns
+                  # them off. That flap can wedge the Odyssey G7 until unplugged.
+                  ./nvidia-skip-suspend-vt-switch.patch
                 ];
               });
             };

@@ -1,0 +1,27 @@
+--- a/kernel-open/nvidia/nv-pci.c
++++ b/kernel-open/nvidia/nv-pci.c
+@@ -1469,7 +1469,7 @@
+ 
+     atomic_inc(&num_nv_devices);
+ 
+-    pm_vt_switch_required(nvl->dev, NV_TRUE);
++    pm_vt_switch_required(nvl->dev, NV_FALSE);
+ 
+ #if defined(CONFIG_PM_DEVFREQ)
+     // Support dynamic power management if device is a tegra PCI iGPU
+--- a/kernel-open/nvidia-drm/nvidia-drm-drv.c
++++ b/kernel-open/nvidia-drm/nvidia-drm-drv.c
+@@ -2290,10 +2290,10 @@
+ 
+         /*
+          * The fbdev setup functions above may override the
+-         * `pm_vt_switch_required` state of our PCI device. For now, a VT switch
+-         * is required during suspend and resume.
++         * `pm_vt_switch_required` state of our PCI device. No VT switch is
++         * required during suspend and resume.
+          */
+-        pm_vt_switch_required(dev->dev, true);
++        pm_vt_switch_required(dev->dev, false);
+     }
+ #endif /* defined(NV_DRM_FBDEV_AVAILABLE) */
+ 
