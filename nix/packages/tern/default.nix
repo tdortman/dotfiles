@@ -101,13 +101,32 @@ stdenv.mkDerivation (finalAttrs: {
       die "found $n login PATH literals, want 1\n" unless $n == 1;
     ' $out/lib/tern/tern
 
+    # Tern takes an image's stored print density (PNG pHYs, JFIF, BMP, TIFF) as
+    # its device pixel ratio, so a 300 dpi figure draws at 1/300 of its size.
+    # patch.py makes Tern draw one image pixel per CSS pixel as browsers do; it
+    # finds the branch to change by what the code around it does and fails the
+    # build when a release changes that.
+    python3 ${./image-density/patch.py} $out/lib/tern/tern
+
+    # Place the Markdown view's Git change markers again when it scrolls; Tern
+    # places them for the paragraphs in view and leaves those scrolled into
+    # view without any. locate.py finds the code the hook replaces by what it
+    # does and fails the build when a release changes that.
+    python3 ${./marker-refresh/locate.py} $out/lib/tern/tern --output marker_layout.hpp
+    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
+      -o $out/lib/tern/libtern-marker-refresh.so ${./marker-refresh/marker_refresh.cpp}
+
     # Draw `code` spans in Git commit messages as inline code chips. locate.py
     # derives the hook's addresses from this executable and fails the build when
     # a release changes the code they come from.
     python3 ${./inline-code/locate.py} $out/lib/tern/tern --output layout.hpp
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
       -o $out/lib/tern/libtern-inline-code.so ${./inline-code/inline_code.cpp}
-    patchelf --add-needed libtern-inline-code.so --add-rpath $out/lib/tern \
+
+    patchelf \
+      --add-needed libtern-inline-code.so \
+      --add-needed libtern-marker-refresh.so \
+      --add-rpath $out/lib/tern \
       $out/lib/tern/tern
 
     HOME=$TMPDIR/home $out/lib/tern/tern register
