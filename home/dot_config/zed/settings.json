@@ -317,6 +317,14 @@
         },
     },
     "lsp": {
+        "ty": {
+            "initialization_options": {
+                "experimental": {
+                    // Per-script uv environments for PEP 723 inline dependencies
+                    "useUv": "scripts",
+                },
+            },
+        },
         "mojo-lsp-server": {
             "binary": {
                 "path": "/home/tim/.local/bin/mojo-lsp-server-zed",
