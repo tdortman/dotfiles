@@ -22,9 +22,42 @@ SECONDS=0
 step() { printf '==> [%dm%02ds] %s\n' $((SECONDS / 60)) $((SECONDS % 60)) "$*"; }
 info() { printf '    %s\n' "$*"; }
 count() { wc -l <"$1"; }
+# Keeps the derivations on stdin that something must build: fixed-output ones
+# are downloads, local-only ones are cheap config. Derivations with structured
+# attributes keep theirs as JSON in __json.
+builds() {
+  xargs -r nix derivation show |
+    jq -r 'to_entries[]
+      | select(all(.value.outputs[]; .hash == null))
+      | ((.value.env.__json | values | fromjson) // .value.env) as $attrs
+      | select(($attrs.allowSubstitutes | IN("", false)) or ($attrs.preferLocalBuild | IN("1", true)) | not)
+      | .key' |
+    sort -u
+}
+# Records the laptop's derivations as handled, then ends the run.
+finish() {
+  step "$1"
+  mkdir -p "$state"
+  { echo "$self"; cat "$tmp/drvs"; } >"$state/drvs"
+  exit 0
+}
 
 step "Evaluating nixos-laptop"
 toplevel=$(nix eval --raw "$system.config.system.build.toplevel.drvPath")
+
+# Derivations the last completed run of this script already saw are pushed or
+# skipped on purpose, so the slow steps below only run when a new one needs
+# building.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/push-laptop-cache
+self=$(realpath "$0")
+nix-store --query --requisites "$toplevel" | grep '\.drv$' | sort >"$tmp/drvs"
+if [[ -f $state/drvs && $(head -n 1 "$state/drvs") == "$self" ]]; then
+  tail -n +2 "$state/drvs" | comm -13 - "$tmp/drvs" | builds >"$tmp/new"
+  if [[ ! -s $tmp/new ]]; then
+    finish "Nothing new since the last run"
+  fi
+  info "$(count "$tmp/new") derivations to build are new since the last run"
+fi
 
 step "Tracing unfree sources"
 # --impure: pure evaluation cannot import the tracer from the store.
@@ -50,18 +83,11 @@ if ! nix build --dry-run --option narinfo-cache-positive-ttl 0 --store "$tmp/sto
 fi
 sed -n '/will be built:/,/will be fetched/p' "$tmp/dry-run" | { grep -oP '/nix/store/\S+\.drv' || true; } | sort -u >"$tmp/missing"
 if [[ ! -s $tmp/missing ]]; then
-  step "Nothing to push"
-  exit 0
+  finish "Nothing to push"
 fi
 info "$(count "$tmp/missing") derivations have no cached output"
 
-# Fixed-output derivations are downloads; local-only ones are cheap config.
-xargs -a "$tmp/missing" nix derivation show |
-  jq -r 'to_entries[]
-    | select(all(.value.outputs[]; .hash == null))
-    | select(.value.env.allowSubstitutes != "" and .value.env.preferLocalBuild != "1")
-    | .key' |
-  sort -u >"$tmp/builds"
+builds <"$tmp/missing" >"$tmp/builds"
 info "$(($(count "$tmp/missing") - $(count "$tmp/builds"))) of them are downloads or local-only config, skipped"
 
 if [[ -s $tmp/unfree ]]; then
@@ -72,8 +98,7 @@ fi
 comm -23 "$tmp/builds" "$tmp/uses-unfree" >"$tmp/free-builds"
 info "$(($(count "$tmp/builds") - $(count "$tmp/free-builds"))) are built from sources that may not be redistributed, skipped"
 if [[ ! -s $tmp/free-builds ]]; then
-  step "Nothing to push"
-  exit 0
+  finish "Nothing to push"
 fi
 
 # Only outputs some laptop derivation takes as input, so debug outputs and the
@@ -85,8 +110,7 @@ awk 'NR == FNR { build[$1] = 1; next }
   END { for (drv in outs) print drv "^" outs[drv] }' "$tmp/free-builds" "$tmp/used" >"$tmp/targets"
 
 if [[ ! -s $tmp/targets ]]; then
-  step "Nothing to push"
-  exit 0
+  finish "Nothing to push"
 fi
 
 step "Building $(count "$tmp/targets") derivations"
@@ -134,10 +158,9 @@ xargs -r -a "$tmp/push" nix path-info --json |
   done >"$tmp/slow"
 info "$(($(count "$tmp/push") - $(count "$tmp/slow"))) are quick for the laptop to build, skipped"
 if [[ ! -s $tmp/slow ]]; then
-  step "Nothing to push"
-  exit 0
+  finish "Nothing to push"
 fi
 
 step "Pushing $(count "$tmp/slow") outputs to $cache"
 cachix push "$cache" <"$tmp/slow"
-step "Done"
+finish "Done"
