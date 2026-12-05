@@ -97,6 +97,22 @@
       {
         "target": {
           "bus": "session",
+          "destination": "org.freedesktop.DBus",
+          "object_path": "/org/freedesktop/DBus",
+          "interface": "org.freedesktop.DBus",
+          "member": "StartServiceByName",
+          "message_kind": "method_call",
+          "signature": "(su)",
+          "fd_metadata": [],
+          "arguments": [
+            "org.freedesktop.secrets"
+          ]
+        },
+        "comment": "global_package"
+      },
+      {
+        "target": {
+          "bus": "session",
           "destination": "org.freedesktop.portal.Desktop",
           "object_path": "/org/freedesktop/portal/desktop",
           "interface": "org.freedesktop.portal.RemoteDesktop",
@@ -255,6 +271,17 @@
   },
   "secrets": {
     "allow": [
+      {
+        "partition": "host",
+        "collection": "default",
+        "attributes": {
+          "account": "credential-key",
+          "service": "sh.omp.agent",
+          "xdg:schema": "com.oven-sh.bun.Secret"
+        },
+        "access": "read",
+        "comment": "agent.db encryption key"
+      },
       {
         "partition": "host",
         "collection": "default",
