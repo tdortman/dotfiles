@@ -20,23 +20,23 @@ stt:
 statusLine:
   preset: default
   separator: powerline-thin
-  sessionAccent: false
   showHookStatus: true
-  transparent: false
-  compactThinkingLevel: false
   contextLine: embedded
+  compactThinkingLevel: false
 terminal:
   showImages: true
   showProgress: true
 images:
-  autoResize: true
   blockImages: false
   urls:
     enabled: false
 display:
   shimmer: classic
-  showTokenUsage: false
   tabWidth: 2
+  cacheMissMarker: true
+  showTurnTime: true
+  toolActivity: concise
+  collapseCompacted: false
 compaction:
   thresholdPercent: 80
   thresholdTokens: 500000
@@ -81,7 +81,7 @@ task:
   autoParallel: "on"
   eager: preferred
 secrets:
-  enabled: true
+  enabled: on
 contextPromotion:
   enabled: false
 renderMermaid:
@@ -146,7 +146,6 @@ astGrep:
   enabled: true
 steeringMode: one-at-a-time
 tui:
-  tight: false
   textSizing: true
   codexResetFireworks: true
   titleState: true
@@ -175,8 +174,8 @@ disabledExtensions:
   - extension-module:orca-titlebar-spinner
 composer:
   shape: band
-  tokenRate: false
   predictions: false
+  providerIcon: true
 extendedContext: false
 isolation:
   backend: auto
