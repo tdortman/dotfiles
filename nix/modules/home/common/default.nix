@@ -223,18 +223,19 @@
         # applets afterwards, so a single write lands in a tray that has no volume
         # applet yet, or is thrown away when the panel is recreated again. Keep
         # writing over the window in which that happens instead of once.
-        plasma-volume-virtual-devices = {
+        plasma-tray-applets = {
           Install.WantedBy = [ "plasma-plasmashell.service" ];
 
           Service = {
             Type = "oneshot";
 
-            ExecStart = pkgs.writeShellScript "plasma-volume-virtual-devices" ''
+            ExecStart = pkgs.writeShellScript "plasma-tray-applets" ''
               set -eu
 
               qdbus=${lib.getExe' pkgs.qt6Packages.qttools "qdbus"}
 
               script='
+              const notifications = "org.kde.plasma.notifications";
               var configured = 0;
               for (const containment of panels().concat(desktops())) {
                 for (const widget of containment.widgets()) {
@@ -252,6 +253,22 @@
                         widget.writeConfig("showVirtualDevices", true);
                         configured++;
                       }
+                    }
+
+                    // Popups follow one notifications applet that Plasma picks while the
+                    // panels load, before their screens settle, so it can land on a
+                    // secondary screen. Keep the applet only in the tray on screen 0,
+                    // which Plasma always maps to the primary output.
+                    widget.currentConfigGroup = ["General"];
+                    const items = widget.readConfig("extraItems", []);
+                    const hasNotifications = items.indexOf(notifications) >= 0;
+                    if (containment.screen > 0 && hasNotifications) {
+                      widget.writeConfig("extraItems", items.filter(item => item !== notifications));
+                      widget.reloadConfig();
+                    } else if (containment.screen === 0 && !hasNotifications && items.length > 0) {
+                      // An empty list means the tray has not written its defaults yet.
+                      widget.writeConfig("extraItems", items.concat([notifications]));
+                      widget.reloadConfig();
                     }
                   }
                 }
@@ -310,7 +327,7 @@
 
           Unit = {
             After = [ "plasma-plasmashell.service" ];
-            Description = "Show virtual audio devices in the Plasma volume applet";
+            Description = "Configure Plasma tray applets: virtual audio devices, notifications on the primary screen";
           };
         };
       };
