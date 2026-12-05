@@ -200,6 +200,7 @@
         { "methods": ["GET"], "url": "https://opencode.ai/inference/go/v1/models", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://opencode.ai/inference/go/v1/responses", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://opencode.ai/inference/systemone/v1/usage", "port": 443, "comment": "global" },
+        { "methods": ["GET"], "url": "https://opencode.ai/inference/v1/models", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://opencode.ai/zen/go/v1/chat/completions", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://opencode.ai/zen/go/v1/models", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://opencode.ai/zen/go/v1/responses", "port": 443, "comment": "global" },
