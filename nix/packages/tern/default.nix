@@ -4,9 +4,11 @@
   autoPatchelfHook,
   bubblewrap,
   desktop-file-utils,
+  gitMinimal,
   glib,
   glib-networking,
   gsettings-desktop-schemas,
+  jq,
   kdotool,
   libGL,
   libnotify,
@@ -14,6 +16,7 @@
   libxkbcommon,
   linux-pam,
   makeWrapper,
+  mesa,
   openssh,
   openssl,
   patchelf,
@@ -123,7 +126,17 @@ stdenv.mkDerivation (finalAttrs: {
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
       -o $out/lib/tern/libtern-inline-code.so ${./inline-code/inline_code.cpp}
 
+    # Read Git status for the Files pane again when a file is written in place,
+    # when something changes in a folder the tree has not opened, and after a
+    # commit: Tern only hears of entries appearing, going and moving in the
+    # folders it lists. The library stands in front of libc's inotify_add_watch,
+    # read and close and takes no addresses from this executable; the install
+    # check fails the build when a release changes what it relies on.
+    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra \
+      -o $out/lib/tern/libtern-files-watch.so ${./files-watch/files_watch.cpp}
+
     patchelf \
+      --add-needed libtern-files-watch.so \
       --add-needed libtern-inline-code.so \
       --add-needed libtern-marker-refresh.so \
       --add-rpath $out/lib/tern \
@@ -177,6 +190,24 @@ stdenv.mkDerivation (finalAttrs: {
     wayland
     webkitgtk_4_1
   ];
+
+  doInstallCheck = true;
+
+  nativeInstallCheckInputs = [
+    gitMinimal
+    jq
+  ];
+
+  # The sandbox has no GPU, so the headless Tern draws with Mesa on the CPU.
+  installCheckPhase = ''
+    runHook preInstallCheck
+
+    HOME=$TMPDIR/home LIBGL_ALWAYS_SOFTWARE=1 \
+    __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
+      bash ${./files-watch/check.sh} $out/bin/tern
+
+    runHook postInstallCheck
+  '';
 
   meta = {
     description = "GPU-accelerated terminal emulator";
