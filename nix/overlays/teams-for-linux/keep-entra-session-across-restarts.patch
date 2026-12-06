@@ -1,0 +1,140 @@
+--- /dev/null
++++ b/app/mainAppWindow/entraSessionPersistence.js
+@@ -0,0 +1,101 @@
++const { net } = require("electron");
++const { createHash, randomUUID } = require("node:crypto");
++
++// Tenants that hide "Stay signed in?" only get a non-persistent Entra session,
++// held in session cookies such as ESTSAUTH. Electron drops session cookies on
++// exit, and Teams' SPA refresh token has a fixed 24 h lifetime, so after a
++// restart the silent renewal fails (AADSTS50058) and the account has to sign
++// in again. Keep the login host's session cookies across restarts, as a
++// browser's session restore does, and use the session regularly so Entra's
++// 24 h inactivity window also covers the hours Teams is closed.
++const ENTRA_LOGIN_HOST = "login.microsoftonline.com";
++// Entra extends a non-persistent session by 24 h each time it is used.
++const ENTRA_SESSION_MAX_INACTIVE_S = 24 * 60 * 60;
++const SESSION_USE_INTERVAL_MS = 60 * 60 * 1000;
++// Teams web's public client and one of its registered redirect URIs.
++const TEAMS_WEB_CLIENT_ID = "5e3ce6c0-2b1f-4285-8d4b-75ee78787346";
++const TEAMS_WEB_REDIRECT_URI = "https://teams.cloud.microsoft/v2";
++
++const wiredSessions = new WeakSet();
++
++function persistLoginCookie(windowSession, cookie) {
++  const details = {
++    url: `${cookie.secure ? "https" : "http"}://${ENTRA_LOGIN_HOST}${cookie.path || "/"}`,
++    name: cookie.name,
++    value: cookie.value,
++    path: cookie.path,
++    secure: cookie.secure,
++    httpOnly: cookie.httpOnly,
++    sameSite: cookie.sameSite,
++    expirationDate: Math.floor(Date.now() / 1000) + ENTRA_SESSION_MAX_INACTIVE_S,
++  };
++  if (cookie.domain.startsWith(".")) {
++    details.domain = cookie.domain;
++  }
++  windowSession.cookies
++    .set(details)
++    .catch((err) => console.warn("[ENTRA_SESSION] Failed to persist a login cookie:", err.message));
++}
++
++// A silent authorize request counts as a use of the session and returns
++// refreshed session cookies. The authorization code is never redeemed.
++async function useEntraSession(windowSession) {
++  const [sessionCookie] = await windowSession.cookies.get({
++    url: `https://${ENTRA_LOGIN_HOST}/`,
++    name: "ESTSAUTH",
++  });
++  if (!sessionCookie) return;
++
++  const url = new URL(`https://${ENTRA_LOGIN_HOST}/organizations/oauth2/v2.0/authorize`);
++  url.search = new URLSearchParams({
++    client_id: TEAMS_WEB_CLIENT_ID,
++    redirect_uri: TEAMS_WEB_REDIRECT_URI,
++    response_type: "code",
++    response_mode: "fragment",
++    scope: "openid",
++    prompt: "none",
++    state: randomUUID(),
++    nonce: randomUUID(),
++    code_challenge: createHash("sha256").update(randomUUID()).digest("base64url"),
++    code_challenge_method: "S256",
++  }).toString();
++
++  const request = net.request({
++    url: url.href,
++    session: windowSession,
++    credentials: "include",
++    redirect: "manual",
++  });
++  request.on("redirect", (_status, _method, redirectUrl) => {
++    request.abort();
++    const params = new URLSearchParams(new URL(redirectUrl).hash.slice(1));
++    if (!params.has("code")) {
++      console.info("[ENTRA_SESSION] Silent session use failed:", params.get("error") || "no code");
++    }
++  });
++  request.on("response", (response) => {
++    console.info("[ENTRA_SESSION] Silent session use failed: HTTP", response.statusCode);
++    response.on("data", () => {});
++  });
++  request.on("error", (err) => console.warn("[ENTRA_SESSION] Silent session use failed:", err.message));
++  request.end();
++}
++
++function keepEntraSessionAlive(windowSession) {
++  if (wiredSessions.has(windowSession)) return;
++  wiredSessions.add(windowSession);
++
++  windowSession.cookies.on("changed", (_event, cookie, _cause, removed) => {
++    if (removed || !cookie.session) return;
++    if ((cookie.domain || "").replace(/^\./, "") !== ENTRA_LOGIN_HOST) return;
++    persistLoginCookie(windowSession, cookie);
++  });
++
++  setInterval(() => {
++    useEntraSession(windowSession).catch((err) =>
++      console.warn("[ENTRA_SESSION] Silent session use failed:", err.message)
++    );
++  }, SESSION_USE_INTERVAL_MS);
++}
++
++module.exports = { keepEntraSessionAlive };
+--- a/app/mainAppWindow/index.js
++++ b/app/mainAppWindow/index.js
+@@ -36,6 +36,7 @@ const { isSafeExternalUrl, schemeOf } = require("../helpers/externalUrl");
+ // TEAMS_DOMAINS so proxied hosts are treated like canonical hosts.
+ const { stripMcasSuffix } = require("../helpers/teamsHosts");
+ const { keepMsalEncryptionCookiePersistent } = require("./msalCookiePersistence");
++const { keepEntraSessionAlive } = require("./entraSessionPersistence");
+ const { isUrlPreviewRequest } = require("./urlPreviewBlock");
+ const {
+   isDocumentPictureInPictureRequest,
+@@ -738,6 +739,7 @@ exports.onAppReady = async function onAppReady(configGroup, customBackground, sh
+   // Keep the msal.cache.encryption cookie
+   // Run before loading Teams so the cookie gets caught right at the start
+   keepMsalEncryptionCookiePersistent(window.webContents.session, config);
++  keepEntraSessionAlive(window.webContents.session);
+ 
+   // Clean expired auth cookies before loading Teams to prevent the
+   // "We need you to sign in again" stale banner (#2296)
+--- a/app/mainAppWindow/profileViewManager.js
++++ b/app/mainAppWindow/profileViewManager.js
+@@ -4,6 +4,7 @@ const SenderProfileMap = require("./senderProfileMap");
+ const { reloadIfSignedOut } = require("./signOutReload");
+ const { isHttpsUrl } = require("../profilesManager");
+ const { keepMsalEncryptionCookiePersistent } = require("./msalCookiePersistence");
++const { keepEntraSessionAlive } = require("./entraSessionPersistence");
+ const { blockUrlPreviews } = require("./urlPreviewBlock");
+ const webauthnBackend = require("../webauthn/backendStatus");
+ const {
+@@ -562,6 +563,7 @@ class ProfileViewManager {
+     // msal.cache.encryption must stay persistent on every profile session or
+     // the account signs in again after each restart (#3183).
+     keepMsalEncryptionCookiePersistent(view.webContents.session, this.#config);
++    keepEntraSessionAlive(view.webContents.session);
+     blockUrlPreviews(view.webContents.session, this.#config);
+     // Expired auth cookies are per session too, and the startup cleanup
+     // only reaches Profile 0 (#2296).

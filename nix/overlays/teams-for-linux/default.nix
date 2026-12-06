@@ -16,6 +16,10 @@ prev: {
       # On every shutdown the main process spins in a warning -> log -> IPC
       # loop and holds the session for the full 90s stop timeout until SIGKILL.
       ./disable-electron-log-ipc-transport.patch
+      # Local workaround: tenants that hide "Stay signed in?" only issue a
+      # session-cookie login, so restarts force a new sign-in once the 24 h
+      # SPA refresh token runs out. Persist it and keep it in use.
+      ./keep-entra-session-across-restarts.patch
     ];
   });
 }
