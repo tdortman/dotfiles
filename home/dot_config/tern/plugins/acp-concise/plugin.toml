@@ -1,0 +1,7 @@
+schema = 1
+id = "acp-concise"
+name = "ACP Concise Tools"
+version = "0.1.0"
+description = "Show completed ACP tool calls as one-line rows with expandable details."
+icon = "terminal"
+window = "window.luau"
