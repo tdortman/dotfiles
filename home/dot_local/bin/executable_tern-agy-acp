@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+exec "$@" > >(exec python3 -u -c '
+import json
+import sys
+
+# shortcut: Tern ignores diffs for these names; drop the edit workaround after stencil-hq/tern-sdk#504.
+edit_names = ("edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file")
+
+
+def normalize_command(update):
+    name = update.get("name")
+    if name not in (None, "run_command"):
+        return False
+    raw_output = update.get("rawOutput")
+    # A completion can omit both name and kind and report only rawOutput.
+    command_result = isinstance(raw_output, dict) and isinstance(raw_output.get("commandLine"), str)
+    if name is None and update.get("kind") != "execute" and not command_result:
+        return False
+
+    changed = name == "run_command"
+    if changed:
+        del update["name"]
+    raw_input = update.get("rawInput")
+    if isinstance(raw_input, dict) and "command" not in raw_input:
+        command = raw_input.get("CommandLine")
+        if isinstance(command, str) and command:
+            raw_input["command"] = command
+            changed = True
+    if not update.get("content") and isinstance(raw_output, dict):
+        output = raw_output.get("combinedOutput", raw_output.get("combined_output"))
+        if isinstance(output, str) and output:
+            update["content"] = [{"type": "content", "content": {"type": "text", "text": output}}]
+            changed = True
+    return changed
+
+
+def normalize(line):
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(message, dict) or message.get("method") != "session/update":
+        return line
+    params = message.get("params")
+    update = params.get("update") if isinstance(params, dict) else None
+    if (
+        not isinstance(update, dict)
+        or update.get("sessionUpdate") not in ("tool_call", "tool_call_update")
+    ):
+        return line
+    if update.get("name") in edit_names:
+        del update["name"]
+    elif not normalize_command(update):
+        return line
+    return json.dumps(message).encode() + b"\n"
+
+
+for line in sys.stdin.buffer:
+    sys.stdout.buffer.write(normalize(line))
+')

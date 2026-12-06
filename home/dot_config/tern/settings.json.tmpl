@@ -86,8 +86,9 @@
       {
         "id": "agy",
         "name": "Antigravity",
-        "command": "agy",
+        "command": {{ joinPath .chezmoi.homeDir ".local" "bin" "tern-agy-acp" | toJson }},
         "args": [
+          "agy",
           "acp"
         ],
         "env": {}
@@ -95,8 +96,9 @@
       {
         "id": "unsafe-agy",
         "name": "Antigravity (unsafe)",
-        "command": "unsafe-agy",
+        "command": {{ joinPath .chezmoi.homeDir ".local" "bin" "tern-agy-acp" | toJson }},
         "args": [
+          "unsafe-agy",
           "acp",
           "--dangerously-skip-permissions"
         ],
