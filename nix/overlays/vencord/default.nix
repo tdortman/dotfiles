@@ -3,13 +3,13 @@ _:
 final: prev: {
   vencord = final.master.vencord.overrideAttrs (
     finalAttrs: _: {
-      version = "1.15.20";
+      version = "1.15.21";
 
       src = prev.fetchFromGitHub {
         owner = "Vendicated";
         repo = "Vencord";
         tag = "v${finalAttrs.version}";
-        hash = "sha256-zvXwcq08Sjf0GoG+1/s+Pmn+hF41ZkP5wFjdFaCIa6w=";
+        hash = "sha256-VQby2QDQ7qu3d0AbOzq1APieWyZhawLNeHfuxYJrAMc=";
       };
 
       # nixpkgs' @types/react pin is upstream since 1.15.16
