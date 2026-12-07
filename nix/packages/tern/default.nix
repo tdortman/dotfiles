@@ -34,11 +34,11 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "0.9.43";
+  version = "0.9.44";
 
   src = requireFile {
     url = "https://build.stencil.so/tern";
-    hash = "sha256-EyGp+GJdxob/2H1Up3GS/t3/dB3o4RBk/XMmlnLKXjs=";
+    hash = "sha256-4cxeL33med8l0cQVXZxkFBKBw6egJwjQ+5zBh8noKEc=";
     name = "Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
   };
 
@@ -181,16 +181,6 @@ stdenv.mkDerivation (finalAttrs: {
       $out/share/applications/so.stencil.tern.desktop
   '';
 
-  runtimeDependencies = [
-    libGL
-    libxkbcommon
-    linux-pam
-    pipewire
-    vulkan-loader
-    wayland
-    webkitgtk_4_1
-  ];
-
   doInstallCheck = true;
 
   nativeInstallCheckInputs = [
@@ -208,6 +198,16 @@ stdenv.mkDerivation (finalAttrs: {
 
     runHook postInstallCheck
   '';
+
+  runtimeDependencies = [
+    libGL
+    libxkbcommon
+    linux-pam
+    pipewire
+    vulkan-loader
+    wayland
+    webkitgtk_4_1
+  ];
 
   meta = {
     description = "GPU-accelerated terminal emulator";
