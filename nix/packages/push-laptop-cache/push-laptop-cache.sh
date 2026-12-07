@@ -22,16 +22,16 @@ SECONDS=0
 step() { printf '==> [%dm%02ds] %s\n' $((SECONDS / 60)) $((SECONDS % 60)) "$*"; }
 info() { printf '    %s\n' "$*"; }
 count() { wc -l <"$1"; }
-# Keeps the derivations on stdin that something must build: fixed-output ones
-# are downloads, local-only ones are cheap config. Derivations with structured
-# attributes keep theirs as JSON in __json.
+# Prints the derivations in the `nix derivation show` JSON on stdin that
+# something must build: fixed-output ones are downloads, local-only ones are
+# cheap config. Derivations with structured attributes keep theirs as JSON in
+# __json.
 builds() {
-  xargs -r nix derivation show |
-    jq -r 'to_entries[]
-      | select(all(.value.outputs[]; .hash == null))
-      | ((.value.env.__json | values | fromjson) // .value.env) as $attrs
-      | select(($attrs.allowSubstitutes | IN("", false)) or ($attrs.preferLocalBuild | IN("1", true)) | not)
-      | .key' |
+  jq -r 'to_entries[]
+    | select(all(.value.outputs[]; .hash == null))
+    | ((.value.env.__json | values | fromjson) // .value.env) as $attrs
+    | select(($attrs.allowSubstitutes | IN("", false)) or ($attrs.preferLocalBuild | IN("1", true)) | not)
+    | .key' |
     sort -u
 }
 # Prints the store paths on stdin that at least one of the binary caches given
@@ -82,21 +82,43 @@ self=$(realpath "$0")
 nix-store --query --requisites "$toplevel" | grep '\.drv$' | sort >"$tmp/drvs"
 if [[ -f $state/drvs && $(head -n 1 "$state/drvs") == "$self" ]]; then
   # The last completed run of this script pushed or skipped the other
-  # derivations on purpose, so only the new ones that need building are checked.
-  tail -n +2 "$state/drvs" | comm -13 - "$tmp/drvs" | builds >"$tmp/new"
+  # derivations on purpose, so only the new ones are checked. Anything that
+  # depends on a new derivation is new itself.
+  tail -n +2 "$state/drvs" | comm -13 - "$tmp/drvs" | xargs -r nix derivation show | jq -s 'add // {}' >"$tmp/new.json"
+  builds <"$tmp/new.json" >"$tmp/new"
   if [[ ! -s $tmp/new ]]; then
     finish "Nothing new since the last run"
   fi
   info "$(count "$tmp/new") derivations to build are new since the last run"
 
   step "Asking the caches for their outputs"
-  xargs -a "$tmp/new" nix derivation show |
-    jq -r 'to_entries[] | .key as $drv | .value.outputs[] | "\($drv) \(.path)"' >"$tmp/new-outputs"
+  jq -r --rawfile buildable "$tmp/new" '($buildable | split("\n") | INDEX(.)) as $buildable
+    | to_entries[] | select($buildable[.key]) | .value.outputs[].path' "$tmp/new.json" >"$tmp/new-outputs"
   read -ra substituters <<<"$(nix config show substituters)"
-  cut -d ' ' -f 2 "$tmp/new-outputs" | served "${substituters[@]}" >"$tmp/new-served"
-  awk 'FILENAME == ARGV[1] { served[$1]; next } !($2 in served) { print $1 }' "$tmp/new-served" "$tmp/new-outputs" |
-    sort -u >"$tmp/builds"
-  info "$(($(count "$tmp/new") - $(count "$tmp/builds"))) of them are cached, skipped"
+  served "${substituters[@]}" <"$tmp/new-outputs" >"$tmp/new-served"
+  # Nix fetches a cached output instead of building its inputs, so the walk
+  # from the toplevel follows inputs only through derivations it builds:
+  # local-only ones and those with a wanted output no cache serves. Downloads
+  # end the walk.
+  jq -r --arg top "$toplevel" --rawfile served "$tmp/new-served" --rawfile buildable "$tmp/new" '
+    . as $drvs
+    | ($served | split("\n") | INDEX(.)) as $served
+    | ($buildable | split("\n") | INDEX(.)) as $buildable
+    | {todo: [$top], built: {}}
+    | until(.todo == [];
+        .todo[0] as $drv
+        | .todo |= .[1:]
+        | if .built[$drv] then . else
+            .built[$drv] = true
+            | .todo += [$drvs[$drv].inputDrvs | to_entries[]
+                | .key as $in
+                | select($drvs[$in])
+                | select(if $buildable[$in] then any(.value.outputs[]; $served[$drvs[$in].outputs[.].path] | not)
+                    else all($drvs[$in].outputs[]; .hash == null) end)
+                | $in]
+          end)
+    | .built | keys[] | select($buildable[.])' "$tmp/new.json" >"$tmp/builds"
+  info "$(($(count "$tmp/new") - $(count "$tmp/builds"))) of them are cached or only feed cached outputs, skipped"
 else
   step "Copying the laptop's derivations into a scratch store"
   # A dry run against an empty store lists every derivation the laptop could
@@ -113,7 +135,7 @@ else
   fi
   sed -n '/will be built:/,/will be fetched/p' "$tmp/dry-run" | { grep -oP '/nix/store/\S+\.drv' || true; } | sort -u >"$tmp/missing"
   info "$(count "$tmp/missing") derivations have no cached output"
-  builds <"$tmp/missing" >"$tmp/builds"
+  xargs -r -a "$tmp/missing" nix derivation show | builds >"$tmp/builds"
   info "$(($(count "$tmp/missing") - $(count "$tmp/builds"))) of them are downloads or local-only config, skipped"
 fi
 if [[ ! -s $tmp/builds ]]; then
