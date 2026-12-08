@@ -9,13 +9,13 @@
 
 buildGo127Module (finalAttrs: {
   pname = "ovnfs";
-  version = "0.13.0";
+  version = "0.13.1";
 
   src = fetchFromGitHub {
     owner = "stencil-hq";
     repo = "ovnfs";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-rWPSpFTl5TG/YkIqQA0nG7bW3Z/jiLRJbYTiE8drsaY=";
+    hash = "sha256-NUrCbzRrm8v/utUrm8Vn5f1JEE7lZyBboo6cokwokJ0=";
   };
 
   # Go only stamps the module version into builds made by `go install pkg@version`, so a
@@ -51,7 +51,7 @@ buildGo127Module (finalAttrs: {
     installShellFiles
   ];
 
-  vendorHash = "sha256-ShqWmuWZ1jdiLCox+HRxc/VC8FuG3xNRN+HumC9PIUw=";
+  vendorHash = "sha256-WtbC6l/5Y7Nle1eOlNndpG6F/maxNmXvHXNUL9O0FRY=";
   env.CGO_ENABLED = 0;
 
   postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
