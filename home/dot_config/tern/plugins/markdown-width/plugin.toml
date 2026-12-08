@@ -1,0 +1,7 @@
+schema = 1
+id = "markdown-width"
+name = "Markdown width"
+version = "0.1.0"
+description = "Widen the rendered Markdown view's column from the widget bar or the palette."
+icon = "markdown"
+window = "window.luau"
