@@ -1,5 +1,5 @@
 [core]
-    editor = zeditor --wait
+    editor = lathe --wait
     excludesfile = ~/.gitignore_global
 
 {{- if eq .chezmoi.os "windows" }}
@@ -44,6 +44,7 @@
 [alias]
     wt = worktree
     logline = log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit
+	resolve = !lathe --resolve
 [init]
     defaultBranch = main
 [rerere]
@@ -55,6 +56,7 @@
 [merge]
     autoStash = true
     conflictstyle = diff3
+	tool = lathe
 [rebase]
     autoStash = true
 [pull]
@@ -80,3 +82,6 @@
 
 [gitbutler]
 	aiModelProvider = anthropic
+[mergetool "lathe"]
+	cmd = lathe --merge \"$REMOTE\" \"$LOCAL\" \"$BASE\" \"$MERGED\"
+	trustExitCode = true

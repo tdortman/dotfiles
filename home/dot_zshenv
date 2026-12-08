@@ -34,14 +34,14 @@ if [[ -f /etc/os-release ]]; then
         export JAVA_HOME="/usr/lib/jvm/default"
         export PATH="$JAVA_HOME/bin:$PATH"
         export GHIDRA_ROOT="/opt/ghidra"
-        # NixOS has none of these; inside an FHS sandbox (zed-editor-fhs, vscode-fhs)
+        # NixOS has none of these; inside an FHS sandbox (Lathe's AppImage wrapper, code-cursor-fhs)
         # /usr/lib holds that sandbox's libraries, which then shadow nix binaries' own.
         export LD_LIBRARY_PATH="/opt/intel/oneapi/compiler/latest/lib:$LD_LIBRARY_PATH"
         export LD_LIBRARY_PATH="/usr/lib/wsl/lib:/usr/local/lib:/usr/local/cuda/lib64:/usr/lib:/opt/cuda/lib:$LD_LIBRARY_PATH"
     fi
 fi
 
-export EDITOR='zeditor --wait'
+export EDITOR='lathe --wait'
 export PATH="$HOME/.local/bin:$PATH"
 export PATH=$HOME/bin:/usr/local/bin:$PATH
 export PATH="$HOME/go/bin:$PATH"
