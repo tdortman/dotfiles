@@ -106,17 +106,16 @@
           withVencord = true;
         })
         btrfs-progs
+        custom.lathe
         custom.tern
         ghostty
         kdePackages.xdg-desktop-portal-kde
         librewolf
         master.antigravity-fhs
         master.code-cursor-fhs
-        master.vscode-fhs
         podman-compose
         xdg-desktop-portal
         xdg-utils
-        zed-editor-fhs
       ]
       ++ (with inputs.llm-agents.packages.${system}; [
         copilot-cli

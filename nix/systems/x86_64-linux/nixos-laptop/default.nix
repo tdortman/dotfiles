@@ -245,6 +245,7 @@
       btrfs-progs
       custom.danbooru-rs
       custom.fluxer
+      custom.lathe
       custom.shiru
       custom.tern
       ghostty
@@ -259,7 +260,6 @@
       librewolf
       master.antigravity-ide-fhs
       master.code-cursor-fhs
-      master.vscode-fhs
       mpv
       nheko
       ntfs3g
@@ -271,7 +271,6 @@
       xdg-desktop-portal
       xdg-utils
       xournalpp
-      zed-editor-fhs
     ];
 
     variables = {

@@ -509,6 +509,7 @@
         custom.artcraft
         custom.danbooru-rs
         custom.fluxer
+        custom.lathe
         custom.rea
         custom.shiru
         custom.tern
@@ -537,11 +538,9 @@
         teams-for-linux
         unblob
         vlc
-        vscode-fhs
         winboat
         xdg-desktop-portal
         xdg-utils
-        zed-editor-fhs
       ]
       ++ (with inputs.llm-agents.packages.${system}; [
         (t3code.override { providerPackages = [ ]; }).desktop
