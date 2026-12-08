@@ -51,6 +51,22 @@ local concise = [[
 }
 ]]
 
+tern.css("details", [[
+/* ACP puts the full search query in the generic tool target. */
+.sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"]
+  > .sf-tool[data-role="omp.tool.tool"]:not(.collapsed)
+  > .sf-tool-head:has(.sf-tool-target.text) {
+  align-items: flex-start;
+  padding-block: 4px;
+
+  .sf-tool-target.text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+}
+]])
+
 local enabled = tern.kv.get("enabled") ~= false
 
 local function apply()

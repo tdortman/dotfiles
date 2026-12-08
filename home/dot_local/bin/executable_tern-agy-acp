@@ -4,7 +4,49 @@ import json
 import sys
 
 # shortcut: Tern ignores diffs for these names; drop the edit workaround after stencil-hq/tern-sdk#504.
-edit_names = ("edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file")
+edit_names = ("edit_file", "replace_file_content", "multi_replace_file_content")
+write_names = ("write_file", "write_to_file")
+pending = {}
+
+
+def normalize_search(update):
+    # Tern truncates object arguments and its native web_search card drops results.
+    changed = False
+    raw_input = update.get("rawInput")
+    if isinstance(raw_input, dict) and isinstance(raw_input.get("query"), str):
+        query = raw_input["query"]
+        domain = raw_input.get("domain")
+        summary = f"{query} (domain: {domain})" if isinstance(domain, str) and domain else query
+        update["rawInput"] = update["title"] = summary
+        changed = True
+    if update.get("name") == "search_web":
+        update["name"] = "Web search"
+        changed = True
+    if update.get("rawOutput") == {}:
+        del update["rawOutput"]
+        changed = True
+    return changed
+
+
+def normalize_write(update):
+    raw_input = update.get("rawInput")
+    changed = False
+    if isinstance(raw_input, dict):
+        for field, names in (("path", ("Path", "TargetFile")), ("content", ("Content", "CodeContent"))):
+            if field not in raw_input:
+                for name in names:
+                    if isinstance(raw_input.get(name), str):
+                        raw_input[field] = raw_input[name]
+                        changed = True
+                        break
+    content = update.get("content")
+    if isinstance(content, list) and any(isinstance(item, dict) and item.get("type") == "diff" for item in content):
+        update["name"] = "edit"
+        return True
+    if update.get("name") == "write_to_file":
+        update["name"] = "write_file"
+        return True
+    return changed
 
 
 def normalize_command(update):
@@ -48,11 +90,26 @@ def normalize(line):
         or update.get("sessionUpdate") not in ("tool_call", "tool_call_update")
     ):
         return line
-    if update.get("name") in edit_names:
+    name = update.get("name")
+    session_id, call_id = params.get("sessionId"), update.get("toolCallId")
+    if isinstance(session_id, str) and isinstance(call_id, str):
+        key = (session_id, call_id)
+        if name is None:
+            name = pending.get(key)
+        if update.get("status") in ("completed", "failed"):
+            pending.pop(key, None)
+        elif name == "search_web" or name in write_names:
+            pending[key] = name
+    if name == "search_web":
+        changed = normalize_search(update)
+    elif name in write_names:
+        changed = normalize_write(update)
+    elif name in edit_names:
         del update["name"]
-    elif not normalize_command(update):
-        return line
-    return json.dumps(message).encode() + b"\n"
+        changed = True
+    else:
+        changed = normalize_command(update)
+    return json.dumps(message).encode() + b"\n" if changed else line
 
 
 for line in sys.stdin.buffer:
