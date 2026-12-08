@@ -34,11 +34,11 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "0.9.44";
+  version = "0.9.45";
 
   src = requireFile {
     url = "https://build.stencil.so/tern";
-    hash = "sha256-4cxeL33med8l0cQVXZxkFBKBw6egJwjQ+5zBh8noKEc=";
+    hash = "sha256-GaJKn+kP/+eYnsnfxWtszGuvYPDqbv1/fkHw5ASsMwM=";
     name = "Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
   };
 
