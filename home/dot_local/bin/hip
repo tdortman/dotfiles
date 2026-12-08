@@ -1,0 +1,332 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["typer"]
+#
+# [tool.ty.project-manager]
+# script = "uv"
+# ///
+
+"""Rewrite a document with HIP so AI-text detectors read it as human, then list the facts it changed.
+
+Each prose paragraph goes through several rounds of the HIP paraphraser (arXiv 2605.19516), which
+the llama.cpp router serves as hip-14b. Code blocks, headings, tables, HTML, display math and LaTeX
+structure are kept byte for byte. An omp model then compares the rewrite with the original and
+lists every fact that changed, for fixing by hand.
+"""
+
+import concurrent.futures
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import termios
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+MODEL = "hip-14b"
+# The router serves hip-14b with two slots.
+WORKERS = 2
+# Paraphrasing a short label ("Install with cargo:") gains nothing and invites the base model to pad.
+MIN_WORDS = 12
+ATTEMPTS = 3
+
+FENCE = re.compile(r"\s*(```|~~~)")
+MATH_FENCE = re.compile(r"\s*\$\$\s*$")
+BEGIN = re.compile(r"\s*\\begin\{([^}]+)\}")
+END = re.compile(r"\s*\\end\{([^}]+)\}")
+# LaTeX environments whose body is prose; the body of any other environment is kept verbatim.
+PROSE_ENVS = {"abstract", "description", "enumerate", "itemize", "quotation", "quote"}
+# Headings, tables, HTML, LaTeX comments, single-line display math, lines holding only a LaTeX
+# command (\section{...}, \label{...}), and rules or setext underlines.
+KEEP_LINE = re.compile(
+    r"\s*(#{1,6}(\s|$)|\||<|%|\$\$|\\[A-Za-z@]+\*?(\[[^\]]*\])?(\{[^}]*\})*\s*$|[=*_-]{3,}\s*$)"
+)
+LATEX_HEADING = re.compile(r"\s*\\(sub)?paragraph\*?\{[^}]*\}\s*")
+SETEXT_UNDERLINE = re.compile(r"\s*(=+|-+)\s*$")
+# HIP rewrites \cite{key} as "[key]", the citation style of its prose training data, and sometimes
+# as "[66]"; a bare \url{\macro} becomes an invented URL. References and URLs go in as "[key]"
+# and come back out as the original command.
+LATEX_REF = re.compile(
+    r"~?\\(?:cite[pt]?|citeauthor|ref|eqref|autoref|cref|Cref|url)\*?(?:\[[^\]]*\])*\{([^}]*)\}"
+)
+
+CHECK_SYSTEM = "You are a meticulous fact checker. Reply with JSON only."
+CHECK_PROMPT = """Below are an original document and a paraphrase of it.
+
+<original>
+{original}
+</original>
+
+<paraphrase>
+{paraphrase}
+</paraphrase>
+
+List every place where the paraphrase states a fact differently from the original: a changed, \
+dropped or added number, unit, name, command, flag, argument, citation, claim, cause, comparison, \
+condition, or the tense of something already done. Ignore wording, sentence order and formatting. \
+Reply with JSON only: a list of {{"paraphrase": "<short quote from the paraphrase>", \
+"original": "<what the original says>", "problem": "<one sentence>"}}, or [] if every fact is unchanged."""
+
+
+def segment(text: str) -> list[tuple[bool, str]]:
+    """Split text into (is_prose, chunk) pairs whose chunks concatenate back to text.
+
+    A prose chunk is one paragraph: consecutive lines outside code, math and non-prose LaTeX
+    environments that are neither blank nor structural.
+    """
+    segments: list[tuple[bool, str]] = []
+    fence = None
+    envs = []
+    for line in text.splitlines(keepends=True):
+        prose = False
+        if fence:
+            if fence.match(line):
+                fence = None
+        elif m := FENCE.match(line):
+            fence = re.compile(r"\s*" + re.escape(m.group(1)))
+        elif MATH_FENCE.match(line):
+            fence = MATH_FENCE
+        elif m := BEGIN.match(line):
+            envs.append(m.group(1))
+        elif m := END.match(line):
+            if m.group(1) in envs:
+                del envs[len(envs) - 1 - envs[::-1].index(m.group(1))]
+        elif all(env in PROSE_ENVS for env in envs):
+            prose = bool(line.strip()) and not KEEP_LINE.match(line)
+        # A paragraph directly above a === or --- underline is a setext heading.
+        if not prose and SETEXT_UNDERLINE.match(line) and segments and segments[-1][0]:
+            segments[-1] = (False, segments[-1][1])
+
+        if (
+            prose
+            and not (segments and segments[-1][0])
+            and (m := LATEX_HEADING.match(line))
+        ):
+            segments.append((False, m.group(0)))
+            line = line[m.end() :]
+        if segments and segments[-1][0] == prose:
+            segments[-1] = (prose, segments[-1][1] + line)
+        else:
+            segments.append((prose, line))
+
+    assert "".join(chunk for _, chunk in segments) == text
+    return segments
+
+
+def paraphrase(base, text):
+    body = {
+        "model": MODEL,
+        "prompt": f"<source_text>\n{text}\n</source_text>\n\n<target_text>\n",
+        # The paper's sampling: temperature 1.0 and top-p 0.95, with no other truncation.
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 0,
+        "min_p": 0.0,
+        "max_tokens": 3 * len(text.split()) + 64,
+        "stop": ["</target_text>"],
+    }
+    request = urllib.request.Request(
+        f"{base}/v1/completions",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    # The first request waits for the router to load the model.
+    with urllib.request.urlopen(request, timeout=900) as response:
+        choice = json.load(response)["choices"][0]
+    return choice["text"].strip(), choice["finish_reason"]
+
+
+def humanize(base: str, text: str, rounds: int) -> str:
+    refs: dict[str, str] = {}
+
+    def mask(match: re.Match[str]) -> str:
+        key = f"[{match.group(1)}]"
+        refs[key] = match.group(0)
+        return (" " if match.group(0).startswith("~") else "") + key
+
+    text = LATEX_REF.sub(mask, text)
+    for round_number in range(1, rounds + 1):
+        for _ in range(ATTEMPTS):
+            out, finish = paraphrase(base, text)
+            # finish_reason "length" means the sample ran on instead of closing the paraphrase;
+            # a reference must keep its count, so none is dropped or copied onto another claim.
+            if (
+                out
+                and finish == "stop"
+                and all(out.count(key) == text.count(key) for key in refs)
+            ):
+                text = out
+                break
+        else:
+            typer.echo(
+                f"hip: skipped round {round_number} after {ATTEMPTS} samples that ran on "
+                "or changed the references",
+                err=True,
+            )
+
+    for key, ref in refs.items():
+        # A ~ tie replaces the space before the reference.
+        pattern = (r"\s*" if ref.startswith("~") else "") + re.escape(key)
+        text = re.sub(pattern, lambda _, ref=ref: ref, text)
+    return text
+
+
+def check(original, rewrite, model):
+    with tempfile.TemporaryDirectory() as cwd:
+        result = subprocess.run(
+            [
+                os.environ.get("HIP_OMP", "omp"),
+                "-p",
+                "--no-session",
+                "--no-tools",
+                "--no-skills",
+                "--no-rules",
+                "--no-context-files",
+                "--system-prompt",
+                CHECK_SYSTEM,
+                "--model",
+                model,
+            ],
+            input=CHECK_PROMPT.format(original=original, paraphrase=rewrite),
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            check=False,
+        )
+    found = re.search(r"\[.*\]", result.stdout, re.DOTALL)
+    if result.returncode or not found:
+        raise RuntimeError(
+            f"fact check failed: {(result.stderr or result.stdout).strip()[-500:]}"
+        )
+    return json.loads(found.group(0))
+
+
+def read_pasted() -> str:
+    """Read text pasted into the terminal, up to Ctrl-D.
+
+    The terminal's line editor cuts every line at 4095 bytes, which one pasted paragraph can
+    exceed, so the terminal reads in non-canonical mode, where Ctrl-D arrives as a byte.
+    """
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    mode = termios.tcgetattr(fd)
+    mode[3] &= ~termios.ICANON
+    mode[6][termios.VMIN] = 1
+    mode[6][termios.VTIME] = 0
+    data = b""
+    termios.tcsetattr(fd, termios.TCSANOW, mode)
+    try:
+        while b"\x04" not in data and (chunk := os.read(fd, 65536)):
+            data += chunk
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    # tern sends each pasted line break as ESC E (NEL) instead of a newline.
+    return data.split(b"\x04", 1)[0].replace(b"\x1bE", b"\n").decode()
+
+
+app = typer.Typer(add_completion=False, rich_markup_mode="markdown")
+
+
+@app.command(
+    help=__doc__,
+    epilog="LLAMA_CPP_BASE_URL selects the router (default http://127.0.0.1:8091); "
+    "HIP_OMP selects the omp binary for the fact check (default omp).",
+)
+def main(
+    file: Annotated[
+        Path | None,
+        typer.Argument(
+            exists=True, dir_okay=False, help="Document to rewrite (default: stdin)."
+        ),
+    ] = None,
+    rounds: Annotated[
+        int,
+        typer.Option(
+            "--rounds",
+            "-n",
+            min=1,
+            help="Paraphrase rounds; each one reads more human and changes more facts.",
+        ),
+    ] = 1,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output", "-o", help="Write the rewrite here instead of stdout."
+        ),
+    ] = None,
+    check_model: Annotated[
+        str, typer.Option(help="omp model that lists changed facts.")
+    ] = "anthropic/claude-opus-5-5",
+    no_check: Annotated[
+        bool, typer.Option("--no-check", help="Skip the fact check.")
+    ] = False,
+):
+    base = os.environ.get("LLAMA_CPP_BASE_URL", "http://127.0.0.1:8091").rstrip("/")
+    if file:
+        original = file.read_text()
+    elif sys.stdin.isatty():
+        typer.echo("hip: paste the text, then press Ctrl-D", err=True)
+        original = read_pasted()
+        typer.echo(err=True)
+    else:
+        original = sys.stdin.read()
+    segments = segment(original)
+    todo = [
+        i
+        for i, (prose, chunk) in enumerate(segments)
+        if prose and len(chunk.split()) >= MIN_WORDS
+    ]
+    typer.echo(f"hip: {len(todo)} paragraphs, {rounds} rounds each", err=True)
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            jobs = {
+                pool.submit(humanize, base, segments[i][1].strip(), rounds): i
+                for i in todo
+            }
+            for done, job in enumerate(concurrent.futures.as_completed(jobs), 1):
+                i = jobs[job]
+                chunk = segments[i][1]
+                start = len(chunk) - len(chunk.lstrip())
+                end = len(chunk.rstrip())
+                segments[i] = (True, chunk[:start] + job.result() + chunk[end:])
+                typer.echo(f"hip: {done}/{len(todo)} paragraphs done", err=True)
+    except urllib.error.URLError as error:
+        typer.echo(f"hip: llama.cpp router at {base} failed: {error.reason}", err=True)
+        raise typer.Exit(1) from error
+
+    rewrite = "".join(chunk for _, chunk in segments)
+    if output:
+        output.write_text(rewrite)
+    else:
+        typer.echo(rewrite, nl=not rewrite.endswith("\n") and sys.stdout.isatty())
+
+    if no_check:
+        return
+    try:
+        issues = check(original, rewrite, check_model)
+    except RuntimeError as error:
+        typer.echo(f"hip: {error}", err=True)
+        raise typer.Exit(1) from error
+    if not issues:
+        typer.echo("hip: the fact check found no changed facts", err=True)
+        return
+    typer.echo(f"hip: {len(issues)} changed facts to fix by hand:", err=True)
+    for number, issue in enumerate(issues, 1):
+        typer.echo(
+            f"{number:3}. {issue['problem']}\n"
+            f"     rewrite:  {issue['paraphrase']}\n"
+            f"     original: {issue['original']}",
+            err=True,
+        )
+
+
+if __name__ == "__main__":
+    app()

@@ -667,6 +667,9 @@
       # Router mode loads a model on the first request naming it; POST /models/unload frees the GPU
       # on demand without root.
       settings = {
+        # Cadence at full context and HIP do not fit in 16 GB together, so loading one evicts the other.
+        models-max = 1;
+
         models-preset = pkgs.writeText "llama-models.ini" (
           lib.generators.toINIWithGlobalSection { } {
             globalSection.version = 1;
@@ -692,6 +695,72 @@
                 repeat-penalty = 1.02;
                 temp = 0.9;
                 top-p = 1.0;
+              };
+
+              # HIP (arXiv 2605.19516): the paper's paraphraser LoRA on its Qwen3-14B base, driven by
+              # ~/.local/bin/hip, which sends the paper's sampling with every request.
+              hip-14b = {
+                cache-type-k = "q8_0";
+                cache-type-v = "q8_0";
+                ctx-size = 8192;
+                flash-attn = "on";
+
+                # The adapter is released as PEFT safetensors; llama.cpp loads LoRA adapters as GGUF.
+                lora = "${pkgs.runCommand "qwen3-14b-base-hip-lora-f16.gguf"
+                  {
+                    nativeBuildInputs = [
+                      (pkgs.python3.withPackages (
+                        ps: with ps; [
+                          numpy
+                          pyyaml
+                          requests
+                          safetensors
+                          sentencepiece
+                          torch
+                          tqdm
+                          transformers
+                        ]
+                      ))
+                    ];
+                  }
+                  ''
+                    mkdir adapter base
+
+                    ln -s ${
+                      pkgs.fetchurl {
+                        hash = "sha256-a1Jj33uz8C4Q+6Uettd6mYwGSCo+G5x/HV4xaSzNHfc=";
+                        url = "https://huggingface.co/YixuanEvenXu/Qwen3-14B-Base-HIP-adapter/resolve/1ea1ba7672897b4aadf47832dc0bc123a6275165/adapter_config.json";
+                      }
+                    } adapter/adapter_config.json
+
+                    ln -s ${
+                      pkgs.fetchurl {
+                        hash = "sha256-i9WwxAfcXjb3h1fnjUmiIhwgLNzbpO/sRSwdq5bRkyE=";
+                        url = "https://huggingface.co/YixuanEvenXu/Qwen3-14B-Base-HIP-adapter/resolve/1ea1ba7672897b4aadf47832dc0bc123a6275165/adapter_model.safetensors";
+                      }
+                    } adapter/adapter_model.safetensors
+
+                    # The converter needs only the base model's config, not its weights.
+                    ln -s ${
+                      pkgs.fetchurl {
+                        hash = "sha256-62V3HI8Qj4jk2H93HhydQLfjW8gHC+jJckbJRGzN8Xk=";
+                        url = "https://huggingface.co/Qwen/Qwen3-14B-Base/resolve/0b0bd3732e2c374d483664439ea334928b65f304/config.json";
+                      }
+                    } base/config.json
+
+                    HOME=$TMPDIR PYTHONPATH=${config.services.llama-cpp.package.src}/gguf-py python \
+                      ${config.services.llama-cpp.package.src}/convert_lora_to_gguf.py \
+                      --base base --outtype f16 --outfile $out adapter
+                  ''
+                }";
+
+                model = "${pkgs.fetchurl {
+                  hash = "sha256-X+pCypyOgyc+NHRO+5oesSHiEuElrPhWUkPYOPzZus8=";
+                  url = "https://huggingface.co/mradermacher/Qwen3-14B-Base-GGUF/resolve/7c835dd1a0c22634be5569f4d583279c7eb9cae0/Qwen3-14B-Base.Q6_K.gguf";
+                }}";
+
+                n-gpu-layers = 99;
+                parallel = 2;
               };
             };
           }
