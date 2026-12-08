@@ -432,6 +432,8 @@
       KACHE_FALLBACK = lib.getExe pkgs.sccache;
       # Stable PCI selection keeps the desktop on Arc regardless of DRM enumeration.
       KWIN_DRM_DEVICES = "/dev/dri/intel-arc:/dev/dri/nvidia-gaming";
+      # omp's built-in llama.cpp discovery defaults to :8080, which the qBittorrent web UI holds.
+      LLAMA_CPP_BASE_URL = "http://127.0.0.1:${toString config.services.llama-cpp.settings.port}";
       MAKEFLAGS = "-j 22";
       MOZ_ENABLE_WAYLAND = 1;
       NINJAFLAGS = "-j 22";
@@ -504,7 +506,7 @@
         antigravity-ide-fhs
         btrfs-progs
         code-cursor-fhs
-        # cuda.llama-cpp
+        cuda.llama-cpp
         cuda.lmstudio
         custom.artcraft
         custom.danbooru-rs
@@ -657,6 +659,48 @@
 
     lact.enable = true;
     libinput.enable = true;
+
+    llama-cpp = {
+      enable = true;
+      package = pkgs.cuda.llama-cpp;
+
+      # Router mode loads a model on the first request naming it; POST /models/unload frees the GPU
+      # on demand without root.
+      settings = {
+        models-preset = pkgs.writeText "llama-models.ini" (
+          lib.generators.toINIWithGlobalSection { } {
+            globalSection.version = 1;
+
+            sections = {
+              # Sampling and thinking-off follow the Cadence-9B model card; repeat-last-n spans the
+              # whole context like vLLM's repetition_penalty. q8_0 KV fits the full 262k context in 16 GB.
+              cadence-9b = {
+                cache-type-k = "q8_0";
+                cache-type-v = "q8_0";
+                ctx-size = 262144;
+                flash-attn = "on";
+                min-p = 0.05;
+
+                model = "${pkgs.fetchurl {
+                  hash = "sha256-cfMHvT2Szh00aeRTfIsViienLCytNPC1dqaNwd2caCA=";
+                  url = "https://huggingface.co/bartowski/abhisheke203_cadence-9b-GGUF/resolve/22d452aa4e02a8218afda394e4ad8e0e96ddeb3c/abhisheke203_cadence-9b-Q8_0.gguf";
+                }}";
+
+                n-gpu-layers = 99;
+                reasoning = "off";
+                repeat-last-n = 262144;
+                repeat-penalty = 1.02;
+                temp = 0.9;
+                top-p = 1.0;
+              };
+            };
+          }
+        );
+
+        port = 8091;
+        sleep-idle-seconds = 300;
+      };
+    };
 
     printing = {
       drivers = with pkgs; [

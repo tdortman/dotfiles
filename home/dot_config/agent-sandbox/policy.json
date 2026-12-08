@@ -7,6 +7,7 @@
         { "host": "127.0.0.1", "port": 4226, "comment": "sccache" },
         { "host": "127.0.0.1", "port": 6000, "comment": "x11" },
         { "host": "127.0.0.1", "port": 8080, "comment": "llama.cpp" },
+        { "host": "127.0.0.1", "port": 8091, "comment": "llama.cpp" },
         { "host": "127.0.0.1", "port": 11434, "comment": "ollama" },
         { "host": "127.0.0.1", "port": 32124, "comment": "opencode-cursor" },
         { "host": "127.0.0.1", "port": 33225, "comment": "orca" },
