@@ -64,23 +64,23 @@ let
   patcher = fetchFromGitHub {
     owner = "Vendicated";
     repo = "DiscordPhoenixPatcher";
-    rev = "d832927885590c29d9d800a48f1cbb631df428ac";
-    hash = "sha256-PZliEFn5HHtSTxA3m9dvXgJ24+jKVfTs97WKnpvyZVE=";
+    rev = "59f0e8428f8c8bd7fa6077abc4e9abd19b0e3f53";
+    hash = "sha256-9v4pgxkCI/lNxeCyZDPoxkPYJ+EL9lU4ULfQOOFWI4Q=";
   };
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json,
   # handles the access gate itself, and loads via LD_PRELOAD.
   sunbird = {
-    version = "0.7.2";
+    version = "0.8.0";
     discordHash = "sha256-HBLOjhvHxbapC8wt4s+F9R3gOUfHZTjxF+Q3zo+lI9c=";
     discordVersion = "2.0.1";
 
     loader = fetchurl {
       url = "https://github.com/sunbird-tools/sunbird/releases/download/v${sunbird.version}/libphoenix-linux-x86_64.so";
-      hash = "sha256-hfap/6JqUrynlUGTuF1T8G3JWeLfM23AZhaIHlByaz8=";
+      hash = "sha256-oATc3veZGv+tT30+uqU2FXZuZ3Tm5eCVXvt7J48EuLA=";
     };
   };
-  upstreamHash = "sha256-sJCZ5A5CtRuodR/+1I4J7PuWQQzpjF5xFrzm9ivI+WM=";
-  upstreamVersion = "2.0.100901";
+  upstreamHash = "sha256-K+P726PTtGfe2AYHEwbVYcjPT+GEY6wFbSVZkd6wTLY=";
+  upstreamVersion = "2.0.101081";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "discord-phoenix";
