@@ -141,8 +141,18 @@ stdenv.mkDerivation (finalAttrs: {
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra \
       -o $out/lib/tern/libtern-files-watch.so ${./files-watch/files_watch.cpp}
 
+    # Trash files on the home folder's mount into the home Trash, Btrfs subvolumes
+    # included: Tern compares devices and gives each subvolume a .Trash-1000 of its
+    # own. The library replaces that comparison, which locate.py finds by what it
+    # does and fails the build when a release changes, and copies an entry into or
+    # out of the home Trash when renaming it fails across subvolumes.
+    python3 ${./home-trash/locate.py} $out/lib/tern/tern --output home_trash_layout.hpp
+    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
+      -o $out/lib/tern/libtern-home-trash.so ${./home-trash/home_trash.cpp}
+
     patchelf \
       --add-needed libtern-files-watch.so \
+      --add-needed libtern-home-trash.so \
       --add-needed libtern-inline-code.so \
       --add-needed libtern-marker-refresh.so \
       --add-rpath $out/lib/tern \
