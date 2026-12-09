@@ -288,6 +288,18 @@
       settings.General.Experimental = true;
     };
 
+    printers = {
+      ensureDefaultPrinter = "HP_LaserJet_M402dn";
+
+      ensurePrinters = [
+        {
+          deviceUri = "ipp://172.16.61.15/ipp/print";
+          model = "everywhere";
+          name = "HP_LaserJet_M402dn";
+        }
+      ];
+    };
+
     sensor.iio.enable = true;
   };
 
@@ -455,11 +467,8 @@
     };
 
     printing = {
-      drivers = with pkgs; [
-        cups-browsed
-        cups-filters
-      ];
-
+      browsed.enable = false;
+      drivers = with pkgs; [ cups-filters ];
       enable = true;
     };
 
