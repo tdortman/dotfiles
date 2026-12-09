@@ -8,8 +8,9 @@ appimageTools.wrapType2 rec {
   pname = "lathe";
   version = "1.28.0";
 
+  # Beta releases are tagged v<version>-beta, but their assets carry the bare version.
   src = fetchurl {
-    url = "https://github.com/paterschris/lathe/releases/download/v${version}/Lathe-${version}-x86_64-linux.AppImage";
+    url = "https://github.com/paterschris/lathe/releases/download/v${version}/Lathe-${lib.removeSuffix "-beta" version}-x86_64-linux.AppImage";
     hash = "sha256-kG3JZVrfhkvjWS0c2hOFpczTJG4d8dPVwS9WXQ+eXMc=";
   };
 

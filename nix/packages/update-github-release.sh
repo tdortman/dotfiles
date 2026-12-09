@@ -13,8 +13,9 @@
 # By default the version comes from the `releases/latest` redirect, which is
 # not behind the rate-limited API and must be tagged v<version>. With --tag it
 # is the newest tag the whole <regex> (bash ERE) matches, taking its first
-# capture group as the version, or the whole tag without one. Each hash is read
-# back from a build against a fake one, so it works for any fetcher.
+# capture group as the version, or the whole tag without one; a pre-release
+# such as 1.2.0-beta ranks below 1.2.0. Each hash is read back from a build
+# against a fake one, so it works for any fetcher.
 #
 # nix-update is not used: after every rewrite it re-evaluates the flake from a
 # store path with read-only nix-instantiate, and evaluating this flake copies
@@ -71,7 +72,7 @@ if [[ -n "$tag_pattern" ]]; then
       if [[ ${ref#refs/tags/} =~ ^($tag_pattern)$ ]]; then
         echo "${BASH_REMATCH[2]:-${BASH_REMATCH[1]}}"
       fi
-    done | sort -V | tail -n1
+    done | sed 's/-/~/' | sort -V | tail -n1 | sed 's/~/-/'
   )
   if [[ -z "$new_version" ]]; then
     echo "error: no tag of $repo matches $tag_pattern" >&2
