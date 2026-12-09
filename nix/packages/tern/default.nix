@@ -111,6 +111,12 @@ stdenv.mkDerivation (finalAttrs: {
     # build when a release changes that.
     python3 ${./image-density/patch.py} $out/lib/tern/tern
 
+    # Delete in the Files pane moves the selection to the Trash as Ctrl+Backspace
+    # does; Tern ignores the key. patch.py points Delete's case of the pane's key
+    # handler at the call that trashes, finds it by what the code does and fails
+    # the build when a release changes that; the install check presses Delete.
+    python3 ${./delete-key/patch.py} $out/lib/tern/tern
+
     # Place the Markdown view's Git change markers again when it scrolls; Tern
     # places them for the paragraphs in view and leaves those scrolled into
     # view without any. locate.py finds the code the hook replaces by what it
@@ -192,9 +198,10 @@ stdenv.mkDerivation (finalAttrs: {
   installCheckPhase = ''
     runHook preInstallCheck
 
-    HOME=$TMPDIR/home LIBGL_ALWAYS_SOFTWARE=1 \
-    __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
-      bash ${./files-watch/check.sh} $out/bin/tern
+    export HOME=$TMPDIR/home LIBGL_ALWAYS_SOFTWARE=1 \
+      __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+    bash ${./files-watch/check.sh} $out/bin/tern
+    bash ${./delete-key/check.sh} $out/bin/tern
 
     runHook postInstallCheck
   '';
