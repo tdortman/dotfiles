@@ -52,7 +52,7 @@ encryption = "age"
 # no base, so the target state doubles as one.
 [merge]
     command = "lathe"
-    args = ["--new", "--wait", "--merge", "{{ "{{ .Destination }}" }}", "{{ "{{ .Target }}" }}", "{{ "{{ .Target }}" }}", "{{ "{{ .Source }}" }}"]
+    args = ["--wait", "--merge", "{{ "{{ .Destination }}" }}", "{{ "{{ .Target }}" }}", "{{ "{{ .Target }}" }}", "{{ "{{ .Source }}" }}"]
 
 [data]
     os_id = {{ $osId | quote }}
