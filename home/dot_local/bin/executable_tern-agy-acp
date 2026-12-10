@@ -1,12 +1,55 @@
 #!/usr/bin/env bash
 exec "$@" > >(exec python3 -u -c '
+import glob
 import json
+import os
 import sys
+import threading
+import time
 
 # shortcut: Tern ignores diffs for these names; drop the edit workaround after stencil-hq/tern-sdk#504.
 edit_names = ("edit_file", "replace_file_content", "multi_replace_file_content")
 write_names = ("write_file", "write_to_file")
+label_names = (
+    "send_message", "schedule", "manage_task", "manage_subagents", "ask_question", "call_mcp_tool", "grep_search"
+)
 pending = {}
+plans = set()
+
+# agy keeps subagent work off the wire (google-antigravity/antigravity-cli#1887), so it is read from
+# the transcripts agy writes under its brain directory and reported as ACP child sessions.
+# shortcut: a subagent tool call agy forwards for approval also stays in the parent chat; route
+# "<child>:call_N" ids to the child session if that duplication gets noisy.
+brain = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+kinds = {
+    "run_command": "execute",
+    "read_file": "read",
+    "view_file": "read",
+    "edit_file": "edit",
+    "replace_file_content": "edit",
+    "multi_replace_file_content": "edit",
+    "write_file": "edit",
+    "write_to_file": "edit",
+    "grep_search": "search",
+    "list_dir": "read",
+    "search_web": "search",
+}
+lock = threading.Lock()
+owners = set()  # sessions whose subagents are reported
+roles = {}  # (owner, prompt) -> role of the invoke_subagent call
+sessions = {}  # subagent -> (parent, title)
+children = []
+inbox = []
+seen = set()
+
+
+def text(value):
+    return {"type": "text", "text": value}
+
+
+def emit(session_id, update):
+    message = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}}
+    sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
 
 
 def normalize_search(update):
@@ -71,9 +114,117 @@ def normalize_command(update):
     if not update.get("content") and isinstance(raw_output, dict):
         output = raw_output.get("combinedOutput", raw_output.get("combined_output"))
         if isinstance(output, str) and output:
-            update["content"] = [{"type": "content", "content": {"type": "text", "text": output}}]
+            update["content"] = [{"type": "content", "content": text(output)}]
             changed = True
     return changed
+
+
+def normalize_subagent(session_id, update):
+    # Tern titles a named call with the tool name and clips its arguments to one line.
+    update.pop("name", None)
+    owners.add(session_id)
+    raw_input = update.get("rawInput")
+    if isinstance(raw_input, dict) and isinstance(raw_input.get("Prompt"), str):
+        prompt, role = raw_input["Prompt"], raw_input.get("Role")
+        update["title"] = role if isinstance(role, str) and role else "Subagent"
+        update["content"] = [{"type": "content", "content": text(prompt)}]
+        roles[(session_id, prompt)] = update["title"]
+        del update["rawInput"]
+    elif update.get("sessionUpdate") == "tool_call_update":
+        update.pop("title", None)
+    return True
+
+
+def normalize_steps(key, update):
+    # Tern keeps one checklist for a plan; as a tool call each step list is a card of clipped arguments.
+    raw_input = update.get("rawInput")
+    steps = raw_input.get("steps") if isinstance(raw_input, dict) else None
+    if update.get("sessionUpdate") == "tool_call" and isinstance(steps, list):
+        plans.add(key)
+    if key not in plans:
+        return False  # a card that started without its steps stays a card
+    if update.get("status") in ("completed", "failed"):
+        plans.discard(key)
+    update.clear()
+    if isinstance(steps, list):
+        states = {"done": "completed", "in_progress": "in_progress"}
+        update["sessionUpdate"] = "plan"
+        update["entries"] = [
+            {"content": str(step.get("title")), "priority": "medium", "status": states.get(step.get("status"), "pending")}
+            for step in steps
+            if isinstance(step, dict)
+        ]
+    return True
+
+
+def normalize_label(session_id, name, update):
+    # Tern shows a named call as its name and title, and other calls as their clipped arguments.
+    args = update.get("rawInput")
+    if not isinstance(args, dict):
+        update.pop("name", None)
+        if update.get("sessionUpdate") == "tool_call_update":
+            update.pop("title", None)
+        return True
+    if name == "call_mcp_tool":
+        update["name"] = "%s: %s" % (args.get("ServerName"), args.get("ToolName"))
+        update["rawInput"] = args.get("Arguments")
+        return True
+    body = None
+    if name == "send_message":
+        recipient = args.get("Recipient")
+        parent = sessions.get(session_id, (None, None))[0]
+        who = "parent" if recipient == parent else sessions.get(recipient, (None, str(recipient)[:8]))[1]
+        label, target, body = "Message", "to " + who, args.get("Message")
+    elif name == "schedule":
+        label, target = "Schedule", "in %ss: %s" % (args.get("DurationSeconds"), args.get("Prompt"))
+    elif name == "grep_search":
+        # Named "Grep", the call gets the Grep card of Tern, which counts the matches agy never sends.
+        label, target = "Search", "\"%s\" in %s" % (args.get("Query"), args.get("SearchPath"))
+    elif name == "ask_question":
+        questions = args.get("questions")
+        questions = [item for item in questions if isinstance(item, dict)] if isinstance(questions, list) else []
+        label, target = "Question", " / ".join(str(item.get("question")) for item in questions)
+        body = "\n\n".join(
+            "\n".join([str(item.get("question"))] + ["- %s" % option for option in item.get("options") or []])
+            for item in questions
+        )
+    elif name == "manage_task":
+        label, target = "Task %s" % args.get("Action"), str(args.get("TaskId") or "").rsplit("/", 1)[-1]
+    else:
+        label, target = "Subagents", str(args.get("Action"))
+        for child in children if target == "kill_all" else []:
+            if child["parent"] == session_id and child["stop"] is None:
+                child["stop"] = "cancelled"
+    update["name"], update["title"], update["rawInput"] = label, target, target
+    if isinstance(body, str) and body and not update.get("content"):
+        update["content"] = [{"type": "content", "content": text(body)}]
+    return True
+
+
+def normalize_update(session_id, update):
+    name = update.get("name")
+    key = (session_id, update.get("toolCallId"))
+    if isinstance(key[0], str) and isinstance(key[1], str):
+        if name is None:
+            name = pending.get(key)
+        if update.get("status") in ("completed", "failed"):
+            pending.pop(key, None)
+        elif name in ("search_web", "invoke_subagent") or name in write_names or name in label_names:
+            pending[key] = name
+    if name == "update_steps" or key in plans:
+        return normalize_steps(key, update)
+    if name == "search_web":
+        return normalize_search(update)
+    if name == "invoke_subagent":
+        return normalize_subagent(session_id, update)
+    if name in label_names:
+        return normalize_label(session_id, name, update)
+    if name in write_names:
+        return normalize_write(update)
+    if name in edit_names or name in ("view_file", "list_dir"):
+        del update["name"]
+        return True
+    return normalize_command(update)
 
 
 def normalize(line):
@@ -90,28 +241,174 @@ def normalize(line):
         or update.get("sessionUpdate") not in ("tool_call", "tool_call_update")
     ):
         return line
-    name = update.get("name")
-    session_id, call_id = params.get("sessionId"), update.get("toolCallId")
-    if isinstance(session_id, str) and isinstance(call_id, str):
-        key = (session_id, call_id)
-        if name is None:
-            name = pending.get(key)
-        if update.get("status") in ("completed", "failed"):
-            pending.pop(key, None)
-        elif name == "search_web" or name in write_names:
-            pending[key] = name
-    if name == "search_web":
-        changed = normalize_search(update)
-    elif name in write_names:
-        changed = normalize_write(update)
-    elif name in edit_names:
-        del update["name"]
-        changed = True
-    else:
-        changed = normalize_command(update)
+    changed = normalize_update(params.get("sessionId"), update)
+    if not update:
+        return b""
     return json.dumps(message).encode() + b"\n" if changed else line
 
 
+def announce(message):
+    parent, child, prompt = message["sender"], message["recipient"], message["content"]
+    title = roles.get((parent, prompt)) or prompt.strip().split("\n", 1)[0][:60] or "Subagent"
+    owners.add(child)
+    sessions[child] = (parent, title)
+    children.append({"id": child, "parent": parent, "offset": 0, "partial": b"", "calls": [], "stop": None, "sent": ""})
+    emit(parent, {"sessionUpdate": "subagent_update", "sessionId": child, "title": title})
+    emit(child, {
+        "sessionUpdate": "session_message",
+        "messageId": message.get("id", child),
+        "senderSessionId": parent,
+        "recipientSessionId": child,
+        "content": [text(prompt)],
+    })
+
+
+def discover():
+    # A session is a subagent of the owner whose message started it.
+    for path in glob.glob(os.path.join(brain, "*", ".system_generated", "messages", "*.json")):
+        if path in seen:
+            continue
+        try:
+            with open(path, encoding="utf-8") as file:
+                message = json.load(file)
+        except (OSError, ValueError):
+            continue  # agy is still writing it
+        seen.add(path)
+        if isinstance(message, dict) and all(
+            isinstance(message.get(field), str) for field in ("sender", "recipient", "content", "timestamp")
+        ):
+            inbox.append(message)
+    inbox.sort(key=lambda message: message["timestamp"])
+    for message in inbox:
+        if message["sender"] in owners and message["recipient"] not in owners:
+            announce(message)
+
+
+def tool_call(session_id, call_id, call):
+    name, args = call.get("name"), call.get("args")
+    args = args if isinstance(args, dict) else {}
+    if name == "send_message" and args.get("Recipient") == sessions[session_id][0]:
+        # The report to the parent is the result of the subagent, and Tern renders only messages as Markdown.
+        emit(session_id, {"sessionUpdate": "agent_message_chunk", "content": text(str(args.get("Message")) + "\n\n")})
+        return None
+    update = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call_id,
+        "name": name,
+        "status": "in_progress",
+        "kind": kinds.get(name, "other"),
+        "title": str(args.get("toolSummary") or name),
+        "rawInput": args,
+    }
+    paths = [args.get(key) for key in ("Path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath")]
+    path = next((path for path in paths if isinstance(path, str)), None)
+    if path:
+        update["locations"] = [{"path": path}]
+        old = next((args[key] for key in ("Target", "TargetContent") if isinstance(args.get(key), str)), None)
+        new = [args.get(key) for key in ("Replacement", "ReplacementContent", "Content", "CodeContent")]
+        new = next((value for value in new if isinstance(value, str)), None)
+        if update["kind"] == "edit" and new is not None:
+            update["content"] = [{"type": "diff", "path": path, "oldText": old, "newText": new}]
+    normalize_update(session_id, update)
+    emit(session_id, update)
+    # None marks a call without a card: the report above, or steps that became a plan.
+    return "content" in update if update.get("sessionUpdate") == "tool_call" else None
+
+
+def replay(child, line):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return
+    if not isinstance(row, dict):
+        return
+    session_id, calls, status = child["id"], child["calls"], row.get("status")
+    if row.get("source") != "MODEL":
+        if row.get("type") == "SYSTEM_MESSAGE":
+            child["stop"] = None  # new instructions restart the subagent
+        return
+    if row.get("type") == "PLANNER_RESPONSE":
+        for call_id, shown in calls:  # the turn was interrupted before these reported back
+            if shown is None:
+                continue
+            emit(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "failed"})
+        calls.clear()
+        # Tern joins the messages of a subagent into one block, so each ends its paragraph.
+        for field, kind, end in (("thinking", "agent_thought_chunk", ""), ("content", "agent_message_chunk", "\n\n")):
+            if isinstance(row.get(field), str) and row[field]:
+                emit(session_id, {"sessionUpdate": kind, "content": text(row[field] + end)})
+        tool_calls = row.get("tool_calls")
+        for index, call in enumerate(tool_calls if isinstance(tool_calls, list) else []):
+            if isinstance(call, dict):
+                call_id = "%s.%s" % (row.get("step_index"), index)
+                calls.append((call_id, tool_call(session_id, call_id, call)))
+        child["stop"] = None if calls and status == "DONE" else "end_turn" if status == "DONE" else "error"
+    elif calls:
+        # Results follow their response in call order.
+        (call_id, shown), failed = calls.pop(0), status in ("ERROR", "CANCELED")
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": call_id}
+        update["status"] = "failed" if failed else "completed"
+        content = row.get("content")
+        # A result replaces what its card shows, so a diff or a prompt gives way only to a failure.
+        if isinstance(content, str) and (failed or not shown):
+            if content.startswith("Created At:"):
+                content = (content.split("\n", 2) + ["", ""])[2]
+            if content:
+                update["content"] = [{"type": "content", "content": text(content)}]
+        normalize_update(session_id, update)
+        if update and shown is not None:
+            emit(session_id, update)
+    if status == "CANCELED":
+        child["stop"] = "cancelled"
+
+
+def drain(child):
+    # The chunk files concatenate to one JSONL stream; only the last one grows.
+    data, offset, newest = child["partial"], child["offset"], 0
+    pattern = os.path.join(brain, child["id"], ".system_generated", "logs", "chunks", "transcript_full", "*.jsonl")
+    for path in sorted(glob.glob(pattern)):
+        try:
+            stat = os.stat(path)
+            newest = stat.st_mtime
+            if offset >= stat.st_size:
+                offset -= stat.st_size
+                continue
+            with open(path, "rb") as file:
+                file.seek(offset)
+                data += file.read()
+        except OSError:
+            break
+        offset = 0
+    child["offset"] += len(data) - len(child["partial"])
+    *lines, child["partial"] = data.split(b"\n")
+    for line in lines:
+        replay(child, line)
+    stop = child["stop"]
+    if stop is None and time.time() - newest > 600:
+        # A transcript that went quiet without a last response belongs to a subagent that was killed or lost.
+        # Tern shows the "unknown" state as running, so it is reported idle without a reason.
+        stop = "quiet"
+    if child["offset"] and stop != child["sent"]:
+        child["sent"] = stop
+        state = {"state": "running"} if stop is None else {"state": "idle"}
+        if stop not in (None, "quiet"):
+            state["stopReason"] = stop
+        emit(child["parent"], {"sessionUpdate": "subagent_update", "sessionId": child["id"], "state": state})
+
+
+def watch():
+    while True:
+        time.sleep(0.5)
+        with lock:
+            # Transcripts first: they hold the roles of the subagents their sessions start.
+            for child in children:
+                drain(child)
+            if owners:
+                discover()
+
+
+threading.Thread(target=watch, daemon=True).start()
 for line in sys.stdin.buffer:
-    sys.stdout.buffer.write(normalize(line))
+    with lock:
+        sys.stdout.buffer.write(normalize(line))
 ')

@@ -35,6 +35,7 @@
       { "path": "/run/user/1000/libpod/tmp/alive", "access": "read", "comment": "global_package" },
       { "path": "/run/user/1000/libpod/tmp/alive.lck", "access": "read_write", "comment": "global_package" },
       { "path": "/run/user/1000/libpod/tmp/pause.pid", "access": "read_write", "comment": "global_package" },
+      { "path": "./tests/tern-agy-acp.py", "access": "read", "comment": "global_package" },
       { "path": "~/.cache/antigravity", "access": "all", "comment": "global_package" },
       { "path": "~/.config/antigravity", "access": "read", "comment": "global_package" },
       { "path": "~/.gemini/antigravity-cli", "access": "execute", "comment": "global_package" },

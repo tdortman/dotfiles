@@ -85,10 +85,13 @@
   },
   "agents": {
     "auto_acp": true,
+    "keep_tui": [
+      "agy"
+    ],
     "custom": [
       {
-        "id": "agy",
-        "name": "Antigravity",
+        "id": "agy-shim",
+        "name": "Antigravity (shim)",
         "command": {{ joinPath .chezmoi.homeDir ".local" "bin" "tern-agy-acp" | toJson }},
         "args": [
           "agy",
@@ -131,6 +134,7 @@
       "claude",
       "copilot",
       "agy",
+      "agy-shim",
       "unsafe-agy",
       "vibe",
       "unsafe-vibe"
