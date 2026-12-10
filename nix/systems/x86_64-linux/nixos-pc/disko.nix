@@ -67,4 +67,7 @@
 
     type = "disk";
   };
+
+  # agenix decrypts in the initrd and reads its identity from ~/.config/age/key.
+  fileSystems."/home".neededForBoot = true;
 }
