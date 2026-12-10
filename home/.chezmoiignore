@@ -17,7 +17,6 @@ __pycache__
   .config/nix/nix.conf
   .config/wireguard/privatekey
   .local/share/fonts/ComicCode/*.otf
-  .ssh/mogon
 {{- end }}
 
 {{/* Only hifumi owns ~/.ssh/authorized_keys; the template is empty elsewhere. */}}
