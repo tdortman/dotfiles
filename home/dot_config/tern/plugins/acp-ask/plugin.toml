@@ -1,0 +1,9 @@
+schema = 1
+id = "acp-ask"
+name = "ACP ask"
+version = "0.1.0"
+description = "Draw ACP agents' question prompts like omp's ask card, and fix the option rows of their sign-in prompts."
+# The host entry makes the session daemon load the plugin, which sends its
+# styles to windows attached from other devices.
+host = "host.luau"
+styles = ["acp-ask.css"]

@@ -1,0 +1,223 @@
+/*
+ * Tern 0.9.50 shows an ACP agent's sign-in and question prompts in an overlay
+ * built from omp's ask parts. There the overlay's list-row rule outranks the
+ * ask options' own row rule, so labels slide under the radio and check marks.
+ * The first rule puts the rows back. The rest dress question forms as omp's
+ * ask card: an accent-tinted card with an "ask" tag, each question in a raised
+ * panel, the free-form answer as the panel's last row and the buttons under a
+ * divider. Tern builds the form flat, so every question stays open instead of
+ * folding into a summary as omp's do.
+ */
+.sf-overlay[data-role='omp.overlay.ask'] .sf-ov-card .sf-list[data-role='omp.ask.options'] .sf-item {
+	gap: 1px 10px;
+	padding: var(--ask-row-y) 12px var(--ask-row-y) 38px;
+	border-radius: 10px;
+
+	&.sel::after {
+		top: calc(var(--ask-row-y) + 3px);
+		bottom: calc(var(--ask-row-y) + 3px);
+	}
+}
+
+/* Question forms; a sign-in prompt has no field columns. */
+.sf-overlay[data-role='omp.overlay.ask']:has(.sf-ov-body > .sf-col > .sf-col) {
+	--ov-x: 16px;
+	--ov-y: 12px;
+	--ov-end: 0px;
+
+	.sf-ov-card {
+		width: min(var(--rd-measure, 640px), 100%);
+		border-radius: 12px;
+		background:
+			linear-gradient(rgb(from var(--accent) r g b/5%), rgb(from var(--accent) r g b/5%)),
+			var(--tv-bg, var(--bg));
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+		box-shadow: inset 0 0 0 1px rgb(from var(--accent) r g b/16%);
+		-stencil-rim: none;
+	}
+
+	/* The agent's message becomes the head: the "ask" tag, then the message where omp counts answers. */
+	.sf-ov-body > .sf-col > .sf-md[data-role='omp.ask.question']:first-child {
+		margin-bottom: 4px;
+		font: 12px/20px var(--sans);
+		letter-spacing: normal;
+		color: var(--t3);
+
+		> .md {
+			display: flex;
+			flex-direction: row;
+			align-items: baseline;
+			gap: 8px;
+
+			&::before {
+				content: 'ask';
+				flex: none;
+				font: 600 12px/20px var(--sans);
+				letter-spacing: 0.02em;
+				color: var(--accent-ink, var(--accent));
+			}
+
+			> p {
+				flex: 1 1 auto;
+				min-width: 0;
+				text-align: right;
+			}
+		}
+
+		:is(.md, p) {
+			margin: 0;
+			font: inherit;
+			color: inherit;
+		}
+	}
+
+	.sf-ov-body > .sf-col > .sf-col {
+		gap: 12px;
+		margin: 2px -8px;
+		padding: 14px 18px;
+		border-radius: 10px;
+		background: light-dark(rgb(from var(--pop-bg) r g b / 100%), var(--raise));
+		box-shadow:
+			0 0 0 1px var(--l1),
+			0 1px 2px rgb(0 0 0 / 6%);
+
+		> .sf-text:first-child {
+			font: 550 15px/20px var(--sans);
+			letter-spacing: -0.012em;
+			color: var(--t1);
+
+			.sf-t-strong {
+				font-weight: inherit;
+			}
+		}
+
+		> .sf-text:not(:first-child) {
+			margin-top: -8px;
+			font: 13px/18px var(--sans);
+			color: var(--t3);
+		}
+
+		> .sf-list[data-role='omp.ask.options'] {
+			margin: 0 -6px;
+		}
+
+		> .sf-input {
+			height: 36px;
+			padding: 0 12px;
+			border-radius: var(--ctl-r);
+			background: var(--fld-bg);
+			box-shadow: inset 0 0 0 1px var(--fld-line);
+
+			&.focused {
+				box-shadow: inset 0 0 0 1px rgb(from var(--accent) r g b/60%);
+			}
+		}
+
+		.sf-input :is(.sf-ed-text, .sf-ed-ph) {
+			font: 14px/20px var(--sans);
+		}
+
+		.sf-ed-ph {
+			color: var(--t4);
+		}
+	}
+
+	/*
+	 * shortcut: a text field right after a choice field is taken for that
+	 * question's free-form answer, as agy sends it; another agent's standalone
+	 * text question in that spot gets the same row. Match on the field's name
+	 * if Tern ever exposes it.
+	 */
+	.sf-ov-body > .sf-col > .sf-col:has(> .sf-list[data-role='omp.ask.options']):has(+ .sf-col > .sf-input) {
+		margin-bottom: 0;
+		padding-bottom: 0;
+		border-radius: 10px 10px 0 0;
+		box-shadow:
+			-1px 0 0 0 var(--l1),
+			1px 0 0 0 var(--l1),
+			0 -1px 0 0 var(--l1);
+	}
+
+	.sf-ov-body > .sf-col > .sf-col:has(> .sf-list[data-role='omp.ask.options']) + .sf-col:has(> .sf-input) {
+		position: relative;
+		flex-direction: row;
+		align-items: baseline;
+		gap: 6px;
+		margin-top: -10px;
+		padding: 10px 24px 22px 50px;
+		border-radius: 0 0 10px 10px;
+		box-shadow:
+			-1px 0 0 0 var(--l1),
+			1px 0 0 0 var(--l1),
+			0 1px 0 0 var(--l1),
+			0 1px 2px rgb(0 0 0 / 6%);
+
+		/* The row's mark, as omp's option rows draw it. */
+		&::before {
+			content: '';
+			position: absolute;
+			left: 24px;
+			top: 12px;
+			width: 16px;
+			height: 16px;
+			border-radius: 50%;
+			box-shadow: inset 0 0 0 1.5px var(--l4);
+		}
+
+		&:has(> .sf-input:not(.empty))::before {
+			background: radial-gradient(circle, #fff 0 2.5px, var(--accent-fill) 3px);
+			box-shadow: none;
+		}
+
+		> .sf-text:first-child {
+			flex: none;
+			font: 500 14px/20px var(--sans);
+			letter-spacing: -0.006em;
+			color: var(--t3);
+
+			&::after {
+				content: ':';
+			}
+		}
+
+		> .sf-text:not(:first-child) {
+			display: none;
+		}
+
+		> .sf-input {
+			flex: 1 1 auto;
+			min-width: 0;
+			height: 20px;
+			padding: 0;
+			border-radius: 0;
+			background: none;
+			box-shadow: none;
+
+			&.focused {
+				box-shadow: none;
+			}
+		}
+	}
+
+	.sf-ov-body > .sf-col > .sf-col:has(.sf-item[data-role='omp.ask.check']) + .sf-col:has(> .sf-input) {
+		&::before {
+			border-radius: 5px;
+		}
+
+		&:has(> .sf-input:not(.empty))::before {
+			content: '✓';
+			font: 600 11px/16px var(--sans);
+			text-align: center;
+			color: #fff;
+			background: var(--accent-fill);
+		}
+	}
+
+	.sf-ov-body > .sf-col > .sf-row[data-role='omp.actions']:last-child {
+		gap: 8px;
+		margin: 4px -16px 0;
+		padding: 10px 16px 12px;
+		box-shadow: inset 0 1px 0 rgb(from var(--accent) r g b/14%);
+	}
+}
