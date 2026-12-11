@@ -128,6 +128,16 @@ bindkey '^H' backward-kill-word  # Ctrl + Backspace
 bindkey '^[[3;5~' kill-word      # Ctrl + Delete
 bindkey "^[[3~"  delete-char
 
+# Tern's `?` (tern ask) can exit before Tern's last surface ack (ESC _ tsp;… ESC \) arrives;
+# zle would read ESC _ as insert-last-word and type the rest in, so swallow it instead.
+_tsp_swallow() {
+  local c
+  while read -rsk 1 -t 1 c && [[ $c != $'\e' ]]; do :; done
+  read -rsk 1 -t 1 c
+}
+zle -N _tsp_swallow
+bindkey '\e_tsp;' _tsp_swallow
+
 
 # >>> conda initialize >>>
 # !! Contents within this block are managed by 'conda init' !!
