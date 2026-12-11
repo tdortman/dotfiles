@@ -1,6 +1,9 @@
 local concise = [[
 /* shortcut: ACP reply IDs use main.e…; use an ACP scope hook if Tern exposes one. */
-.sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"]
+:is(
+    .sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"],
+    .sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"] .sf-agent-kids
+  )
   > .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled) {
   border-color: transparent;
   background: transparent;
@@ -32,6 +35,7 @@ local concise = [[
       display: none;
     }
 
+    [data-role="omp.run"],
     [data-role="omp.tool.bash.command"],
     .sf-code-body {
       background: none;
@@ -63,6 +67,39 @@ tern.css("details", [[
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     text-overflow: clip;
+  }
+}
+]])
+
+tern.css("subagents", [[
+/*
+ * An open subagent row takes the chat over, as omp's subagent view does: the
+ * rest of the transcript hides, and its pinned head leads back.
+ */
+.sf-main:has(> .sf-col[data-role="omp.assistant"][data-id^="main.e"] > .sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
+  > :not(:has(> .sf-tool[data-role="omp.tool.task"]:not(.collapsed))),
+  > .sf-col > :not(.sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
+    display: none;
+  }
+
+  > .sf-col > .sf-tool[data-role="omp.tool.task"]:not(.collapsed) > .sf-tool-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--tv-bg, var(--bg));
+    /* The upward shadow covers the scroller's top padding, where scrolled rows would show. */
+    box-shadow: 0 -24px 0 var(--tv-bg, var(--bg)), 0 1px 0 var(--l1);
+
+    &::before {
+      content: "← Chat";
+      flex: none;
+      margin-right: 6px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font: 500 12px/20px var(--sans);
+      color: var(--t2);
+      background: var(--l1);
+    }
   }
 }
 ]])

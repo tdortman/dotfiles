@@ -1,7 +1,7 @@
 schema = 1
 id = "acp-concise"
 name = "ACP Concise Tools"
-version = "0.1.0"
-description = "Show completed ACP tool calls as one-line rows with expandable details."
+version = "0.2.0"
+description = "Show completed ACP tool calls as one-line rows with expandable details, and open a subagent's transcript on its own."
 icon = "terminal"
 window = "window.luau"
