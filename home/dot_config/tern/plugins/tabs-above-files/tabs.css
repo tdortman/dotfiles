@@ -1,0 +1,9 @@
+/*
+ * Tern 0.9.50 pushes the Tiles layout's top tabs right by the Files pane's
+ * width, so they start above the terminals. Tern sets that width as an inline
+ * --ft-room on the tab bar's lead; zeroing it lays the tabs out as if Files
+ * were closed, while the pane keeps its room below.
+ */
+html.lay-tiles.tabs-h #tabbar .tb-lead {
+	--ft-room: 0px !important;
+}

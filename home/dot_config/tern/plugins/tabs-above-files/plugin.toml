@@ -1,0 +1,9 @@
+schema = 1
+id = "tabs-above-files"
+name = "Tabs above Files"
+version = "0.1.0"
+description = "Start the Tiles layout's top tabs at the window's left edge, above the Files pane."
+# The host entry makes the session daemon load the plugin, which sends its
+# styles to windows attached from other devices.
+host = "host.luau"
+styles = ["tabs.css"]
