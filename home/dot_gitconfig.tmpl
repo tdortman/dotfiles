@@ -83,5 +83,5 @@
 [gitbutler]
 	aiModelProvider = anthropic
 [mergetool "lathe"]
-	cmd = lathe --merge \"$REMOTE\" \"$LOCAL\" \"$BASE\" \"$MERGED\"
+	cmd = lathe --finish-on-close --merge \"$REMOTE\" \"$LOCAL\" \"$BASE\" \"$MERGED\"
 	trustExitCode = true
