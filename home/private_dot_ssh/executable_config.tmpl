@@ -42,7 +42,7 @@ Host gitlab.rlp.net
     IdentityFile ~/.ssh/gitlab-uni-student.pub
     IdentitiesOnly yes
 
-Host hpcgate sshgate mogon mogon-nhr monster? dungeonkeeper gracehopper
+Host hpcgate sshgate mogon mogon-nhr monster? dungeonkeeper kraken?
     User tdortman
     IdentityFile ~/.ssh/mogon.pub
     IdentitiesOnly yes
@@ -70,10 +70,6 @@ Host sshgate
 
 Host monster? kraken? dungeonkeeper
     Hostname %h.informatik.uni-mainz.de
-
-Host gracehopper
-    Hostname gputest0901.zdv.uni-mainz.de
-    ProxyJump dungeonkeeper
 
 Host elwetritsch
     HostName elwe1.rarp-kl.de
