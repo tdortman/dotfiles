@@ -47,6 +47,11 @@ compaction:
     - shake
     - handoff
   idleEnabled: true
+  idleMethodOrder:
+    - spotlight
+    - shake
+    - remote
+    - snapcompact
 memory:
   backend: mnemopi
 edit:
