@@ -70,13 +70,13 @@ let
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json,
   # handles the access gate itself, and loads via LD_PRELOAD.
   sunbird = {
-    version = "0.8.0";
-    discordHash = "sha256-HBLOjhvHxbapC8wt4s+F9R3gOUfHZTjxF+Q3zo+lI9c=";
-    discordVersion = "2.0.1";
+    version = "0.8.1";
+    discordHash = "sha256-DXwvix5nLvluDtKT46Urf/IEvJfuE2pXh/3+V73aVAI=";
+    discordVersion = "2.0.100825";
 
     loader = fetchurl {
       url = "https://github.com/sunbird-tools/sunbird/releases/download/v${sunbird.version}/libphoenix-linux-x86_64.so";
-      hash = "sha256-oATc3veZGv+tT30+uqU2FXZuZ3Tm5eCVXvt7J48EuLA=";
+      hash = "sha256-vwpo/y7fbVGxsEVItaSmar1DZQ8n5QAqVdc65SY+OmU=";
     };
   };
   upstreamHash = "sha256-K+P726PTtGfe2AYHEwbVYcjPT+GEY6wFbSVZkd6wTLY=";
