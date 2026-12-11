@@ -6,12 +6,12 @@
 
 appimageTools.wrapType2 rec {
   pname = "lathe";
-  version = "1.28.0";
+  version = "1.29.0-beta";
 
   # Beta releases are tagged v<version>-beta, but their assets carry the bare version.
   src = fetchurl {
     url = "https://github.com/paterschris/lathe/releases/download/v${version}/Lathe-${lib.removeSuffix "-beta" version}-x86_64-linux.AppImage";
-    hash = "sha256-kG3JZVrfhkvjWS0c2hOFpczTJG4d8dPVwS9WXQ+eXMc=";
+    hash = "sha256-7g+OGYjCMS8ZCJUnOy2B8VSNKVvcLdyjQJZ7IrW4Fuk=";
   };
 
   # Same as nixpkgs' zed-editor-fhs: xdg-open and the portals read /etc/xdg.
@@ -22,7 +22,8 @@ appimageTools.wrapType2 rec {
       extracted = appimageTools.extract { inherit pname src version; };
     in
     ''
-      install -Dm444 -t $out/share/applications ${extracted}/share/applications/dev.lathe.lathe.desktop
+      # Betas ship dev.lathe.lathe-Beta.desktop, stable releases dev.lathe.lathe.desktop.
+      install -Dm444 -t $out/share/applications ${extracted}/share/applications/*.desktop
       cp -r ${extracted}/share/icons $out/share/
     '';
 
