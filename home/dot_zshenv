@@ -42,7 +42,8 @@ if [[ -f /etc/os-release ]]; then
 fi
 
 export EDITOR='lathe --wait'
-export PATH="$HOME/.local/bin:$PATH"
+# Hosts sharing $HOME over NFS differ in arch, so native binaries live in ~/.local/bin/<arch>.
+export PATH="$HOME/.local/bin/$CPUTYPE:$HOME/.local/bin:$PATH"
 export PATH=$HOME/bin:/usr/local/bin:$PATH
 export PATH="$HOME/go/bin:$PATH"
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$PATH"

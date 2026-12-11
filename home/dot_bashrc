@@ -197,7 +197,7 @@ export VOLTA_FEATURE_PNPM=1
 export MODULAR_HOME="$HOME/.modular"
 export PATH="$MODULAR_HOME/pkg/packages.modular.com_mojo/bin:$PATH"
 alias e=explorer.exe
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin/$HOSTTYPE:$HOME/.local/bin:$PATH"
 
 # >>> conda initialize >>>
 # !! Contents within this block are managed by 'conda init' !!

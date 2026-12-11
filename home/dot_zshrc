@@ -21,8 +21,11 @@ znap source zsh-users/zsh-syntax-highlighting
 znap source zsh-users/zsh-autosuggestions
 znap source zsh-users/zsh-completions
 
-command -v direnv >/dev/null && znap eval direnv "direnv hook zsh"
-znap eval omp "oh-my-posh init zsh --config $HOME/powerline_custom.omp.json" &> /dev/null
+# direnv and oh-my-posh embed their binary's path in this output, so cache it per arch.
+export OMP_CACHE_DIR=$HOME/.cache/$CPUTYPE
+[[ -d $OMP_CACHE_DIR ]] || mkdir -p $OMP_CACHE_DIR
+command -v direnv >/dev/null && znap eval direnv-$CPUTYPE "direnv hook zsh"
+znap eval omp-$CPUTYPE "oh-my-posh init zsh --config $HOME/powerline_custom.omp.json" &> /dev/null
 znap eval zoxide "zoxide init --cmd cd zsh"
 # Uncached: init output follows config.toml (e.g. [ai] binds `?`), and it only takes ~7ms.
 eval "$(atuin init --disable-up-arrow zsh)"
