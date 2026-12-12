@@ -64,11 +64,11 @@ let
   patcher = fetchFromGitHub {
     owner = "Vendicated";
     repo = "DiscordPhoenixPatcher";
-    rev = "839a0ad57e7e70b14f6f64bd3693b9b46e478e03";
-    hash = "sha256-usV5dQ+7CKx8XOsy/3BLofog3NO3ZAX6UsiBYj0540M=";
+    rev = "b7080705d8775d07058f5d2cfa529e3e73c7dfeb";
+    hash = "sha256-OeycVXgrul9N69uVumt6crQeRpjqWWF77ochQopeKxU=";
   };
-  # Sunbird hooks specific Phoenix builds declared in its web/discord.json,
-  # handles the access gate itself, and loads via LD_PRELOAD.
+  # Sunbird hooks specific Phoenix builds declared in its web/discord.json
+  # and handles the access gate itself.
   sunbird = {
     version = "0.8.1";
     discordHash = "sha256-DXwvix5nLvluDtKT46Urf/IEvJfuE2pXh/3+V73aVAI=";
@@ -79,8 +79,8 @@ let
       hash = "sha256-vwpo/y7fbVGxsEVItaSmar1DZQ8n5QAqVdc65SY+OmU=";
     };
   };
-  upstreamHash = "sha256-K+P726PTtGfe2AYHEwbVYcjPT+GEY6wFbSVZkd6wTLY=";
-  upstreamVersion = "2.0.101081";
+  upstreamHash = "sha256-Eh3GjdHOOxEGz2QMD6GmAACh7ajHamnlWyVaWUVN7sQ=";
+  upstreamVersion = "2.0.101497";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "discord-phoenix";
@@ -160,23 +160,21 @@ stdenv.mkDerivation (finalAttrs: {
     ${lib.optionalString withSunbird ''
       install -Dm755 ${sunbird.loader} \
         $out/libexec/discord-phoenix/lib/libphoenix.so
+      # DT_NEEDED, not a wrapper LD_PRELOAD: Discord restarts (Ctrl+R) by
+      # re-executing this binary directly, and without the loader the access
+      # gate signs the account out.
+      patchelf --add-needed $out/libexec/discord-phoenix/lib/libphoenix.so \
+        $out/libexec/discord-phoenix/bin/discord-phoenix
     ''}
 
     install -Dm644 ${./icon.png} \
       $out/share/icons/hicolor/256x256/apps/discord-phoenix.png
 
-    wrapperArgs=(
-      --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.escapeShellArg gstPluginPath}
-      --prefix PATH : ${lib.makeBinPath [ xdg-utils ]}
-      --prefix XDG_DATA_DIRS : "${gtk3}/share/gsettings-schemas/${gtk3.name}"
-      --suffix VK_ADD_DRIVER_FILES : "${addDriverRunpath.driverLink}/share/vulkan/icd.d"
-    )
-    ${lib.optionalString withSunbird ''
-      wrapperArgs+=(--prefix LD_PRELOAD : "$out/libexec/discord-phoenix/lib/libphoenix.so")
-    ''}
-
     makeWrapper $out/libexec/discord-phoenix/bin/discord-phoenix $out/bin/discord-phoenix \
-      "''${wrapperArgs[@]}"
+      --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.escapeShellArg gstPluginPath} \
+      --prefix PATH : ${lib.makeBinPath [ xdg-utils ]} \
+      --prefix XDG_DATA_DIRS : "${gtk3}/share/gsettings-schemas/${gtk3.name}" \
+      --suffix VK_ADD_DRIVER_FILES : "${addDriverRunpath.driverLink}/share/vulkan/icd.d"
 
     runHook postInstall
   '';
