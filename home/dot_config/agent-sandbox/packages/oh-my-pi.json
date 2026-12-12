@@ -273,6 +273,12 @@
   "secrets": {
     "allow": [
       {
+        "partition": "own_package",
+        "collection": "default",
+        "access": "all",
+        "comment": "global_package"
+      },
+      {
         "partition": "host",
         "collection": "default",
         "attributes": {
