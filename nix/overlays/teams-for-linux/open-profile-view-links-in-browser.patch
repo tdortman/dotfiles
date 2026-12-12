@@ -1,0 +1,52 @@
+--- a/app/mainAppWindow/index.js
++++ b/app/mainAppWindow/index.js
+@@ -90,6 +90,11 @@
+     config,
+     loadTargetWebContents,
+     activate,
++    openExternal: (url) => {
++      if (!isSafeExternalUrl(url) || isAuthLoginUrl(url)) return false;
++      openInBrowser({ url });
++      return true;
++    },
+   });
+ }
+ 
+--- a/app/mainAppWindow/profileWindowOpenPolicy.js
++++ b/app/mainAppWindow/profileWindowOpenPolicy.js
+@@ -37,7 +37,7 @@
+   documentPictureInPictureWindows,
+ } = require("./documentPictureInPicture");
+ 
+-function createProfileWindowOpenHandler({ config, loadInView }) {
++function createProfileWindowOpenHandler({ config, loadInView, openExternal }) {
+   // Compiled once, not per window.open. `meetupJoinRegEx` is user-configurable
+   // and the config validator only checks it is a string — a malformed pattern
+   // must degrade to "no deep-link interception" (the pre-policy default),
+@@ -64,6 +64,12 @@
+       }
+       return { action: "deny" };
+     }
++    // Local: `openExternal` takes the ordinary links, so they reach the
++    // desktop browser as they do from the root window. What it declines
++    // (about:blank, login popups) stays in-app so sign-in can finish.
++    if (openExternal?.(url)) {
++      return { action: "deny" };
++    }
+     return { action: "allow" };
+   };
+ }
+@@ -99,11 +105,12 @@
+ 
+ function installProfileWindowOpenHandler(
+   targetWebContents,
+-  { config, loadTargetWebContents = targetWebContents, activate }
++  { config, loadTargetWebContents = targetWebContents, activate, openExternal }
+ ) {
+   targetWebContents.setWindowOpenHandler(
+     createProfileWindowOpenHandler({
+       config,
++      openExternal,
+       loadInView: (url) => {
+         if (loadTargetWebContents.isDestroyed?.()) return;
+         // Deliberately not awaited: the window-open handler is synchronous,
