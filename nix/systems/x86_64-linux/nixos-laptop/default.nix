@@ -454,6 +454,16 @@
       HandlePowerKey = "ignore";
     };
 
+    openssh = {
+      enable = true;
+
+      settings = {
+        KbdInteractiveAuthentication = false;
+        PasswordAuthentication = false;
+        PermitRootLogin = "no";
+      };
+    };
+
     pipewire = {
       alsa.enable = true;
       enable = true;
@@ -477,6 +487,10 @@
   };
 
   system.stateVersion = "26.11";
+
+  users.users.${config.custom.common.username}.openssh.authorizedKeys.keys = [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPsuU+Rg+TC1KPcooUpCGZg+gAvugJjRd0y+dMz1XwoD"
+  ];
 
   virtualisation = {
     containers.enable = true;
