@@ -238,11 +238,13 @@
 
   environment = {
     systemPackages = with pkgs; [
+      (custom.discord-phoenix.override { withSunbird = true; })
       (discord.override {
         commandLineArgs = "--enable-blink-features=MiddleClickAutoscroll";
         withVencord = true;
       })
       btrfs-progs
+      custom.artcraft
       custom.danbooru-rs
       custom.fluxer
       custom.lathe
