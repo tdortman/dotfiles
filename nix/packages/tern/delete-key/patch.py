@@ -48,6 +48,8 @@ PROLOGUE = b"\x55\x48\x89\xe5"
 HANDLER_BYTES = 0x4000
 # Kinds of key the dispatch may tell apart; 16 in the builds seen.
 MOST_KINDS = 64
+# Moves a case may take to load the selection into `rdi`; at most 2 in the builds seen.
+MOST_MOVES = 4
 
 
 class LocateError(Exception):
@@ -232,25 +234,31 @@ def jump_tables(image: Image, start: int, end: int) -> Iterator[int]:
 
 
 def modifier_case(image: Image, case: int, call: int) -> tuple[int, int] | None:
-    """For a case that tests a modifier, branches when it is up and makes `call` otherwise:
-    where it branches to, and the instruction after the branch."""
-    insns = list(image.instructions(case, 4))
-    if len(insns) != 4:
+    """For a case that tests a modifier, branches when it is up and otherwise loads the
+    selection into `rdi` and makes `call`: where it branches to, and the instruction after
+    the branch."""
+    insns = list(image.instructions(case, 3 + MOST_MOVES))
+    if len(insns) < 4:
         return None
-    test, branch, argument, made = insns
+    test, branch, *rest = insns
+    moves = [insn for insn in rest if insn.address < call]
     if (
         test.mnemonic != "test"
         or test.operands[0].type != X86_OP_REG
         or test.operands[1].type != X86_OP_IMM
         or branch.mnemonic != "je"
         or branch.operands[0].type != X86_OP_IMM
-        or argument.mnemonic != "mov"
-        or argument.operands[0].type != X86_OP_REG
-        or argument.reg_name(argument.operands[0].reg) != "rdi"
-        or made.address != call
+        or not moves
+        or len(moves) == len(rest)
+        or rest[len(moves)].address != call
+        or any(
+            move.mnemonic != "mov" or move.operands[0].type != X86_OP_REG
+            for move in moves
+        )
+        or moves[-1].reg_name(moves[-1].operands[0].reg) != "rdi"
     ):
         return None
-    return branch.operands[0].imm, argument.address
+    return branch.operands[0].imm, moves[0].address
 
 
 def locate(image: Image) -> Entry:
