@@ -7,14 +7,10 @@ import sys
 import threading
 import time
 
-# shortcut: Tern ignores diffs for these names; drop the edit workaround after stencil-hq/tern-sdk#504.
-edit_names = ("edit_file", "replace_file_content", "multi_replace_file_content")
-write_names = ("write_file", "write_to_file")
-label_names = (
-    "send_message", "schedule", "manage_task", "manage_subagents", "ask_question", "call_mcp_tool", "grep_search"
-)
+# Tern renders commands, files, web searches, tasks and step lists from agy itself; these calls it shows as
+# their raw arguments.
+label_names = ("send_message", "schedule", "manage_subagents", "ask_question", "call_mcp_tool")
 pending = {}
-plans = set()
 
 # agy keeps subagent work off the wire (google-antigravity/antigravity-cli#1887), so it is read from
 # the transcripts agy writes under its brain directory and reported as ACP child sessions.
@@ -24,20 +20,16 @@ brain = os.path.expanduser("~/.gemini/antigravity-cli/brain")
 kinds = {
     "run_command": "execute",
     "read_file": "read",
-    "view_file": "read",
     "edit_file": "edit",
-    "replace_file_content": "edit",
-    "multi_replace_file_content": "edit",
     "write_file": "edit",
-    "write_to_file": "edit",
-    "grep_search": "search",
-    "list_dir": "read",
     "search_web": "search",
 }
 lock = threading.Lock()
 owners = set()  # sessions whose subagents are reported
 roles = {}  # (owner, prompt) -> role of the invoke_subagent call
 sessions = {}  # subagent -> (parent, title)
+held = {}  # (owner, invoke_subagent call id) -> {"prompt", "deadline", "updates"}
+reported = set()  # (owner, prompt) of subagents reported as sessions
 children = []
 inbox = []
 seen = set()
@@ -52,109 +44,36 @@ def emit(session_id, update):
     sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
 
 
-def normalize_search(update):
-    # Tern truncates object arguments and its native web_search card drops results.
-    changed = False
-    raw_input = update.get("rawInput")
-    if isinstance(raw_input, dict) and isinstance(raw_input.get("query"), str):
-        query = raw_input["query"]
-        domain = raw_input.get("domain")
-        summary = f"{query} (domain: {domain})" if isinstance(domain, str) and domain else query
-        update["rawInput"] = update["title"] = summary
-        changed = True
-    if update.get("name") == "search_web":
-        update["name"] = "Web search"
-        changed = True
-    if update.get("rawOutput") == {}:
-        del update["rawOutput"]
-        changed = True
-    return changed
-
-
-def normalize_write(update):
-    raw_input = update.get("rawInput")
-    changed = False
-    if isinstance(raw_input, dict):
-        for field, names in (("path", ("Path", "TargetFile")), ("content", ("Content", "CodeContent"))):
-            if field not in raw_input:
-                for name in names:
-                    if isinstance(raw_input.get(name), str):
-                        raw_input[field] = raw_input[name]
-                        changed = True
-                        break
-    content = update.get("content")
-    if isinstance(content, list) and any(isinstance(item, dict) and item.get("type") == "diff" for item in content):
-        update["name"] = "edit"
-        return True
-    if update.get("name") == "write_to_file":
-        update["name"] = "write_file"
-        return True
-    return changed
-
-
-def normalize_command(update):
-    name = update.get("name")
-    if name not in (None, "run_command"):
-        return False
-    raw_output = update.get("rawOutput")
-    # A completion can omit both name and kind and report only rawOutput.
-    command_result = isinstance(raw_output, dict) and isinstance(raw_output.get("commandLine"), str)
-    if name is None and update.get("kind") != "execute" and not command_result:
-        return False
-
-    changed = name == "run_command"
-    if changed:
-        del update["name"]
-    raw_input = update.get("rawInput")
-    if isinstance(raw_input, dict) and "command" not in raw_input:
-        command = raw_input.get("CommandLine")
-        if isinstance(command, str) and command:
-            raw_input["command"] = command
-            changed = True
-    if not update.get("content") and isinstance(raw_output, dict):
-        output = raw_output.get("combinedOutput", raw_output.get("combined_output"))
-        if isinstance(output, str) and output:
-            update["content"] = [{"type": "content", "content": text(output)}]
-            changed = True
-    return changed
-
-
 def normalize_subagent(session_id, update):
-    # Tern titles a named call with the tool name and clips its arguments to one line.
+    # A subagent reported as a session shows its role, prompt and work, so the call that started it is held
+    # back, and shown with its prompt only if it failed or no session reports it.
     update.pop("name", None)
     owners.add(session_id)
+    key = (session_id, update.get("toolCallId"))
+    entry = held.setdefault(key, {"prompt": None, "deadline": None, "updates": []})
     raw_input = update.get("rawInput")
     if isinstance(raw_input, dict) and isinstance(raw_input.get("Prompt"), str):
         prompt, role = raw_input["Prompt"], raw_input.get("Role")
         update["title"] = role if isinstance(role, str) and role else "Subagent"
         update["content"] = [{"type": "content", "content": text(prompt)}]
         roles[(session_id, prompt)] = update["title"]
+        entry["prompt"] = prompt
         del update["rawInput"]
     elif update.get("sessionUpdate") == "tool_call_update":
         update.pop("title", None)
-    return True
+    entry["updates"].append(update)
+    if update.get("status") == "failed":
+        show(key)
+    elif update.get("status") == "completed":
+        entry["deadline"] = time.time() + 10
+    return None
 
 
-def normalize_steps(key, update):
-    # Tern keeps one checklist for a plan; as a tool call each step list is a card of clipped arguments.
-    raw_input = update.get("rawInput")
-    steps = raw_input.get("steps") if isinstance(raw_input, dict) else None
-    if update.get("sessionUpdate") == "tool_call" and isinstance(steps, list):
-        plans.add(key)
-    if key not in plans:
-        return False  # a card that started without its steps stays a card
-    if update.get("status") in ("completed", "failed"):
-        plans.discard(key)
-    update.clear()
-    if isinstance(steps, list):
-        states = {"done": "completed", "in_progress": "in_progress"}
-        update["sessionUpdate"] = "plan"
-        update["entries"] = [
-            {"content": str(step.get("title")), "priority": "medium", "status": states.get(step.get("status"), "pending")}
-            for step in steps
-            if isinstance(step, dict)
-        ]
-    return True
+def show(key):
+    entry = held.pop(key)
+    if (key[0], entry["prompt"]) not in reported:
+        for update in entry["updates"]:
+            emit(key[0], update)
 
 
 def normalize_label(session_id, name, update):
@@ -177,9 +96,6 @@ def normalize_label(session_id, name, update):
         label, target, body = "Message", "to " + who, args.get("Message")
     elif name == "schedule":
         label, target = "Schedule", "in %ss: %s" % (args.get("DurationSeconds"), args.get("Prompt"))
-    elif name == "grep_search":
-        # Named "Grep", the call gets the Grep card of Tern, which counts the matches agy never sends.
-        label, target = "Search", "\"%s\" in %s" % (args.get("Query"), args.get("SearchPath"))
     elif name == "ask_question":
         questions = args.get("questions")
         questions = [item for item in questions if isinstance(item, dict)] if isinstance(questions, list) else []
@@ -188,8 +104,6 @@ def normalize_label(session_id, name, update):
             "\n".join([str(item.get("question"))] + ["- %s" % option for option in item.get("options") or []])
             for item in questions
         )
-    elif name == "manage_task":
-        label, target = "Task %s" % args.get("Action"), str(args.get("TaskId") or "").rsplit("/", 1)[-1]
     else:
         label, target = "Subagents", str(args.get("Action"))
         for child in children if target == "kill_all" else []:
@@ -209,22 +123,13 @@ def normalize_update(session_id, update):
             name = pending.get(key)
         if update.get("status") in ("completed", "failed"):
             pending.pop(key, None)
-        elif name in ("search_web", "invoke_subagent") or name in write_names or name in label_names:
+        elif name == "invoke_subagent" or name in label_names:
             pending[key] = name
-    if name == "update_steps" or key in plans:
-        return normalize_steps(key, update)
-    if name == "search_web":
-        return normalize_search(update)
     if name == "invoke_subagent":
         return normalize_subagent(session_id, update)
     if name in label_names:
         return normalize_label(session_id, name, update)
-    if name in write_names:
-        return normalize_write(update)
-    if name in edit_names or name in ("view_file", "list_dir"):
-        del update["name"]
-        return True
-    return normalize_command(update)
+    return False
 
 
 def normalize(line):
@@ -242,9 +147,7 @@ def normalize(line):
     ):
         return line
     changed = normalize_update(params.get("sessionId"), update)
-    if not update:
-        return b""
-    return json.dumps(message).encode() + b"\n" if changed else line
+    return b"" if changed is None else json.dumps(message).encode() + b"\n" if changed else line
 
 
 def announce(message):
@@ -252,6 +155,7 @@ def announce(message):
     title = roles.get((parent, prompt)) or prompt.strip().split("\n", 1)[0][:60] or "Subagent"
     owners.add(child)
     sessions[child] = (parent, title)
+    reported.add((parent, prompt))
     children.append({"id": child, "parent": parent, "offset": 0, "partial": b"", "calls": [], "stop": None, "sent": ""})
     emit(parent, {"sessionUpdate": "subagent_update", "sessionId": child, "title": title})
     emit(child, {
@@ -300,19 +204,20 @@ def tool_call(session_id, call_id, call):
         "title": str(args.get("toolSummary") or name),
         "rawInput": args,
     }
-    paths = [args.get(key) for key in ("Path", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath")]
-    path = next((path for path in paths if isinstance(path, str)), None)
-    if path:
+    path = args.get("Path")
+    if isinstance(path, str):
         update["locations"] = [{"path": path}]
-        old = next((args[key] for key in ("Target", "TargetContent") if isinstance(args.get(key), str)), None)
-        new = [args.get(key) for key in ("Replacement", "ReplacementContent", "Content", "CodeContent")]
-        new = next((value for value in new if isinstance(value, str)), None)
+        new = next((args[key] for key in ("Replacement", "Content") if isinstance(args.get(key), str)), None)
         if update["kind"] == "edit" and new is not None:
-            update["content"] = [{"type": "diff", "path": path, "oldText": old, "newText": new}]
-    normalize_update(session_id, update)
+            diff = {"type": "diff", "path": path, "newText": new}
+            if isinstance(args.get("Target"), str):
+                diff["oldText"] = args["Target"]
+            update["content"] = [diff]
+    if normalize_update(session_id, update) is None:
+        return None
     emit(session_id, update)
-    # None marks a call without a card: the report above, or steps that became a plan.
-    return "content" in update if update.get("sessionUpdate") == "tool_call" else None
+    # None marks a call without a card: the report above or a held subagent call.
+    return "content" in update
 
 
 def replay(child, line):
@@ -356,7 +261,7 @@ def replay(child, line):
             if content:
                 update["content"] = [{"type": "content", "content": text(content)}]
         normalize_update(session_id, update)
-        if update and shown is not None:
+        if shown is not None:
             emit(session_id, update)
     if status == "CANCELED":
         child["stop"] = "cancelled"
@@ -405,6 +310,9 @@ def watch():
                 drain(child)
             if owners:
                 discover()
+            now = time.time()
+            for key in [key for key, entry in held.items() if now > (entry["deadline"] or now)]:
+                show(key)
 
 
 threading.Thread(target=watch, daemon=True).start()
