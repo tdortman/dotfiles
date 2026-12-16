@@ -58,7 +58,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ tern-terminal ];
+    home = {
+      # A Tern release that breaks one of the plugins fails the home's build.
+      extraDependencies = [ pkgs.custom.tern-plugin-checks ];
+      packages = [ tern-terminal ];
+    };
 
     programs.plasma = {
       # KDE launches terminals in the requested directory as the working directory.

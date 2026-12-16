@@ -1,0 +1,46 @@
+{
+  lib,
+  custom,
+  imagemagick,
+  inputs,
+  jq,
+  mesa,
+  python3,
+  runCommand,
+}:
+
+let
+  # A copy of the plugins alone, so that no other change to the flake reruns the checks.
+  plugins = builtins.path {
+    name = "tern-plugins";
+    path = inputs.self + /home/dot_config/tern/plugins;
+  };
+in
+
+# Each check in checks/ drives a headless Tern that loads the plugins of
+# home/dot_config/tern/plugins and the Material icon plugins as a window does,
+# and fails this build when a plugin no longer does what its check looks for.
+runCommand "tern-plugin-checks"
+  {
+    nativeBuildInputs = [
+      imagemagick
+      jq
+      python3
+    ];
+
+    meta.description = "Checks that the Tern plugins still work in the packaged Tern";
+  }
+  ''
+    # The sandbox has no GPU, so the headless Tern draws with Mesa on the CPU.
+    export HOME=$TMPDIR/home LIBGL_ALWAYS_SOFTWARE=1 \
+      __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+
+    mkdir plugins
+    cp -r ${plugins}/* ${custom.tern-material-icons}/* plugins/
+
+    for check in ${./.}/checks/*.sh; do
+      bash $check ${lib.getExe custom.tern} plugins
+    done
+
+    touch $out
+  ''
