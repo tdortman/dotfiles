@@ -92,7 +92,7 @@
       {
         "id": "agy-shim",
         "name": "Antigravity (shim)",
-        "command": {{ joinPath .chezmoi.homeDir ".local" "bin" "tern-agy-acp" | toJson }},
+        "command": "/home/tim/.local/bin/tern-agy-acp",
         "args": [
           "agy",
           "acp"
@@ -102,7 +102,7 @@
       {
         "id": "unsafe-agy",
         "name": "Antigravity (unsafe)",
-        "command": {{ joinPath .chezmoi.homeDir ".local" "bin" "tern-agy-acp" | toJson }},
+        "command": "/home/tim/.local/bin/tern-agy-acp",
         "args": [
           "unsafe-agy",
           "acp",
