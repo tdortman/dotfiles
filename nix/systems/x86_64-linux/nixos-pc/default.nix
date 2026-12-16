@@ -605,6 +605,8 @@
               "::/0"
             ];
 
+            # The first refresh can run before the network is up; retry soon instead of after 300 s.
+            dynamicEndpointRefreshRestartSeconds = 10;
             endpoint = "de-fra.prod.surfshark.com:51820";
             publicKey = "fJDA+OA6jzQxfRcoHfC27xz7m3C8/590fRjpntzSpGo=";
           }
@@ -625,6 +627,8 @@
               "::/0"
             ];
 
+            # The first refresh can run before the network is up; retry soon instead of after 300 s.
+            dynamicEndpointRefreshRestartSeconds = 10;
             endpoint = "de3.vpn.airdns.org:51820";
             persistentKeepalive = 15;
             presharedKeyFile = toString config.age.secrets."airvpn-presharedkey".path;
