@@ -341,7 +341,7 @@
       ];
     };
 
-    time.timeZone = "Europe/Berlin";
+    time.timeZone = lib.mkDefault "Europe/Berlin";
 
     users = {
       defaultUserShell = pkgs.zsh;

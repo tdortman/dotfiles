@@ -494,6 +494,8 @@
   };
 
   system.stateVersion = "26.11";
+  # Set through KDE/timedatectl so it can follow travel; null leaves /etc/localtime mutable.
+  time.timeZone = null;
 
   users.users.${config.custom.common.username}.openssh.authorizedKeys.keys = [
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPsuU+Rg+TC1KPcooUpCGZg+gAvugJjRd0y+dMz1XwoD"
