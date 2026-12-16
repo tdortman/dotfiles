@@ -69,11 +69,12 @@
     }
   },
   "lsp": {
+    "inlay_hints": false,
     "custom_commands": "python=ty server"
   },
   "file_tree": {
     "open": true,
-    "width": 396
+    "width": 283
   },
   "git": {
     "sidebar_folded": [
