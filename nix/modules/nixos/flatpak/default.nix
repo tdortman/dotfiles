@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
@@ -66,6 +67,20 @@ in
         enable = true;
         onCalendar = "weekly";
       };
+    };
+
+    # The weekly update timer is Persistent, so a missed run starts during boot.
+    # network-online.target does not wait for Wi-Fi to associate, so give the
+    # network up to five minutes to resolve Flathub before flatpak tries.
+    systemd.services.flatpak-managed-install-timer = {
+      path = [ pkgs.getent ];
+
+      preStart = ''
+        for _ in $(seq 60); do
+          getent ahosts dl.flathub.org >/dev/null && exit
+          sleep 5
+        done
+      '';
     };
   };
 }
