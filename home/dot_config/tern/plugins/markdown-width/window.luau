@@ -21,7 +21,8 @@ local function apply()
 		tern.css("width", "")
 	else
 		local width = if level == FULL then "none" else `{BASE + level * STEP}px`
-		tern.css("width", ".mde-col { max-width: " .. width .. "; }")
+		-- Tern's cap is a rule scoped to `.mde`, which a rule of its own specificity cannot outrank.
+		tern.css("width", ".mde .mde-col { max-width: " .. width .. "; }")
 	end
 end
 

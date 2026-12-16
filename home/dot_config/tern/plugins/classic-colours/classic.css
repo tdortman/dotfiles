@@ -9,40 +9,47 @@
  * A host's plugin styles reach every window attached to it, phones included,
  * which never read this machine's themes; the rules apply over any theme.
  * Plugin sheets win only on specificity, and Tern sets most of these variables
- * on html.tn-themed, so every rule sits inside it.
+ * on :scope.tn-themed in a scope rooted at html, so every rule sits inside the
+ * doubled class, which outranks it.
  */
-html.tn-themed {
+html.tn-themed.tn-themed {
 	--classic-heading: var(--omp-mdHeading);
 	--classic-bullet: var(--omp-mdListBullet);
 	--classic-code: var(--omp-mdCode);
-	--pop-glass: color-mix(in oklab, rgb(from var(--tn-pop) r g b/88%), rgb(from var(--accent) r g b/88%) 5%);
-	--modal-bg:
-		linear-gradient(rgb(255 255 255/4%), transparent 56px),
-		color-mix(in oklab, rgb(from var(--tn-pop) r g b/52%), rgb(from var(--accent) r g b/52%) 7%);
-	--modal-rim: rgb(from var(--accent) r g b/40%);
+
+	/* The colour the glass of menus, popovers and modal cards blends toward. */
+	--glass-tint: color-mix(
+		in oklab,
+		light-dark(rgb(from var(--bg-6) r g b/70%), oklch(from var(--bg-6) 0.2 c h/70%)),
+		rgb(from var(--accent) r g b/70%) 6%
+	);
 
 	/* Selected rows in lists, pickers, the Git graph, inspector and diffs. */
 	--row-cur: light-dark(rgb(from var(--accent) r g b/10%), rgb(from var(--accent) r g b/14%));
 
-	--tk-comment: #7f848e;
-	--tk-doc: #7f848e;
-	--tk-keyword: #d55fde;
-	--tk-function: #61afef;
-	--tk-macro: #61afef;
-	--tk-variable: #ef596f;
-	--tk-property: #ef596f;
-	--tk-string: #89ca78;
-	--tk-escape: #2bbac5;
-	--tk-number: #d19a66;
-	--tk-constant: #d19a66;
-	--tk-type: #e5c07b;
-	--tk-tag: #ef596f;
-	--tk-heading: #ef596f;
-	--tk-link: #d55fde;
-	--tk-operator: #abb2bf;
-	--tk-punct: #abb2bf;
-	--tk-inserted: #89ca78;
-	--tk-deleted: #ef596f;
+	/* File editors set token colours of their own on the code element. */
+	&,
+	.ed-body > .ed-code {
+		--tk-comment: #7f848e;
+		--tk-doc: #7f848e;
+		--tk-keyword: #d55fde;
+		--tk-function: #61afef;
+		--tk-macro: #61afef;
+		--tk-variable: #ef596f;
+		--tk-property: #ef596f;
+		--tk-string: #89ca78;
+		--tk-escape: #2bbac5;
+		--tk-number: #d19a66;
+		--tk-constant: #d19a66;
+		--tk-type: #e5c07b;
+		--tk-tag: #ef596f;
+		--tk-heading: #ef596f;
+		--tk-link: #d55fde;
+		--tk-operator: #abb2bf;
+		--tk-punct: #abb2bf;
+		--tk-inserted: #89ca78;
+		--tk-deleted: #ef596f;
+	}
 
 	.sf-region:is(.sf-chat-reader, .sf-chat-spine, .sf-chat-console) {
 		--omp-mdHeading: var(--classic-heading);
@@ -137,12 +144,5 @@ html.tn-themed {
 		color: var(--accent-ink);
 		background: rgb(from var(--accent) r g b/9%);
 		box-shadow: inset 0 0 0 1px rgb(from var(--accent) r g b/16%);
-	}
-}
-
-@media (prefers-contrast: more) {
-	html.tn-themed {
-		--pop-glass: var(--tn-pop);
-		--modal-bg: var(--tn-pop);
 	}
 }

@@ -1,13 +1,18 @@
 local concise = [[
-/* shortcut: ACP reply IDs use main.e…; use an ACP scope hook if Tern exposes one. */
-:is(
-    .sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"],
-    .sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"] .sf-agent-kids
-  )
-  > .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled) {
+/*
+ * Every chat but omp's is an ACP agent's. A call under Fold work is drawn by
+ * its fold, as a row or as the card that row opens, and stays as Tern has it.
+ */
+:is(.sf-main:not([data-app="omp"]), .sf-main:not([data-app="omp"]) .sf-agent-kids)
+  > .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled):not(.sf-work) {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+
+  /* Rows sit closer than the cards they stand in for. */
+  + .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled):not(.sf-work) {
+    margin-top: -10px;
+  }
 
   > :is(.sf-tool-body, .sf-tool-more) {
     display: none;
@@ -16,6 +21,8 @@ local concise = [[
   /* The Bash card puts its command in the body rather than the header. */
   &[data-role="omp.tool.bash"]:has([data-role="omp.tool.bash.command"]) {
     position: relative;
+    /* The conversation line through the command belongs to an open card. */
+    --line-rest: transparent;
 
     > .sf-tool-body {
       position: absolute;
@@ -57,8 +64,8 @@ local concise = [[
 
 tern.css("details", [[
 /* ACP puts the full search query in the generic tool target. */
-.sf-main > .sf-col[data-role="omp.assistant"][data-id^="main.e"]
-  > .sf-tool[data-role="omp.tool.tool"]:not(.collapsed)
+.sf-main:not([data-app="omp"])
+  > .sf-tool[data-role="omp.tool.tool"]:is(:not(.collapsed), .sf-work-open)
   > .sf-tool-head:has(.sf-tool-target.text) {
   align-items: flex-start;
   padding-block: 4px;
@@ -76,13 +83,12 @@ tern.css("subagents", [[
  * An open subagent row takes the chat over, as omp's subagent view does: the
  * rest of the transcript hides, and its pinned head leads back.
  */
-.sf-main:has(> .sf-col[data-role="omp.assistant"][data-id^="main.e"] > .sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
-  > :not(:has(> .sf-tool[data-role="omp.tool.task"]:not(.collapsed))),
-  > .sf-col > :not(.sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
+.sf-main:not([data-app="omp"]):has(> .sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
+  > :not(.sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
     display: none;
   }
 
-  > .sf-col > .sf-tool[data-role="omp.tool.task"]:not(.collapsed) > .sf-tool-head {
+  > .sf-tool[data-role="omp.tool.task"]:not(.collapsed) > .sf-tool-head {
     position: sticky;
     top: 0;
     z-index: 2;
