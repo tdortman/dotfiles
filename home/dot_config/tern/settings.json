@@ -68,6 +68,9 @@
       "after_delay": 250
     }
   },
+  "lsp": {
+    "custom_commands": "python=ty server"
+  },
   "file_tree": {
     "open": true,
     "width": 396

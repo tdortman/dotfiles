@@ -104,6 +104,7 @@
       tokei
       trashy
       turso-cli
+      ty
       unrar
       unzip
       uv
