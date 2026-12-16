@@ -6,12 +6,12 @@
 
 appimageTools.wrapType2 rec {
   pname = "lathe";
-  version = "1.29.0-beta";
+  version = "1.30.0-beta";
 
   # Beta releases are tagged v<version>-beta, but their assets carry the bare version.
   src = fetchurl {
     url = "https://github.com/paterschris/lathe/releases/download/v${version}/Lathe-${lib.removeSuffix "-beta" version}-x86_64-linux.AppImage";
-    hash = "sha256-7g+OGYjCMS8ZCJUnOy2B8VSNKVvcLdyjQJZ7IrW4Fuk=";
+    hash = "sha256-iBUtEvTYcf9sULT/shA5s9x+MyIj1vepm6zgC9VwigM=";
   };
 
   # Same as nixpkgs' zed-editor-fhs: xdg-open and the portals read /etc/xdg.
