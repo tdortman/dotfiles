@@ -102,6 +102,23 @@
           ];
         }
         {
+          package = agents.mistral-vibe;
+
+          binaries = [
+            {
+              launchArgs.sandboxed = [ "--auto-approve" ];
+              name = "vibe";
+            }
+            "vibe-acp"
+            "vibe-app-server"
+          ];
+
+          readwriteDirs = [
+            "~/.vibe"
+            "~/.local/state/mistralai-vibe-harness"
+          ];
+        }
+        {
           package = agents.opencode2;
 
           # An allow-all rule after the user's config. The root `--auto` flag
@@ -155,23 +172,6 @@
             "~/.omp"
             "~/.cache/omp"
             "~/.local/state/omp"
-          ];
-        }
-        {
-          package = pkgs.custom.mistral-vibe;
-
-          binaries = [
-            {
-              launchArgs.sandboxed = [ "--auto-approve" ];
-              name = "vibe";
-            }
-            "vibe-acp"
-            "vibe-app-server"
-          ];
-
-          readwriteDirs = [
-            "~/.vibe"
-            "~/.local/state/mistralai-vibe-harness"
           ];
         }
       ];
