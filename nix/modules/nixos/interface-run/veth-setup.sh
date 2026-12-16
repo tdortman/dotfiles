@@ -214,10 +214,13 @@ vpn_default_route_args() {
     if [[ -z "$iface_src" ]]; then
         iface_src=$(ip -4 -o addr show dev "$INTERFACE" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
     fi
+    # strongSwan picks IKE source addresses by scanning every routing table by prefix
+    # length, then metric, ignoring ip rules. The maximum metric keeps this table's
+    # default route from beating the main table's and hijacking IKE traffic.
     if [[ -n "$iface_src" ]]; then
-        echo "default dev $INTERFACE src $iface_src"
+        echo "default dev $INTERFACE src $iface_src metric 4294967295"
     else
-        echo "default dev $INTERFACE"
+        echo "default dev $INTERFACE metric 4294967295"
     fi
 }
 
