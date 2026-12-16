@@ -2,11 +2,15 @@
  * @file
  * @brief Draws `code` spans in Tern's Git block commit messages as inline code chips.
  *
- * Tern gives each commit subject and body element one plain text node, so Markdown
- * backticks stay literal. Tern's executable links this library, which swaps two of its GOT
- * entries at load: `set_class` now also remembers the nodes that carry a commit message
- * class, and `append_text` splits text bound for such a node at its code spans, adding each
- * span through Tern's own span helper with the classes Tern's views use for inline code.
+ * Tern keeps each commit subject and body in an element with one text node, which it makes
+ * once and whose text it sets again on every render, so Markdown backticks stay literal.
+ * Tern's executable links this library, which swaps three of its GOT entries at load:
+ * `set_class` also remembers the elements that get a commit message class, `insert_child`
+ * the text node Tern places in such an element, and `set_text` gives that node only the
+ * message's text before its first code span. The rest of the message follows the text node
+ * as further children of the element: for each code span a span with the class Tern's
+ * surfaces give inline code, and a text node for the text between them. A message that
+ * changes drops those children and gets new ones.
  *
  * `layout.hpp` holds the addresses and offsets, which `locate.py` derives from the Tern
  * executable at build time.
@@ -21,10 +25,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <initializer_list>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "layout.hpp"
@@ -182,16 +188,26 @@ static_assert(splits_into("`\nb`", {{"\n"}, {"b", true}}));
 static_assert(splits_into("`a\n*`", {{"a", true}, {"\n"}, {"*", true}}));
 static_assert(splits_into("`a\n* b`", {{"`a\n* b`"}}));
 
-/// @brief Tern DOM node id: a slab index and the generation that owns it.
+/// @brief Tern DOM node id: a slab index and the generation that owns it. No node has
+/// generation 0.
 struct NodeId {
     uint32_t generation{};
     uint32_t index{};
+
+    constexpr bool operator==(const NodeId&) const = default;
 };
 
 /// @brief A node id as Tern returns it: Rust passes the `(u32, u32)` pair back in rax:rdx.
 struct ReturnedNode {
     uint64_t generation{};
     uint64_t index{};
+};
+
+/// @brief What Tern's keyed span function reports: the span for the key, and whether the
+/// call made it.
+struct KeyedSpan {
+    NodeId node;
+    bool fresh{};
 };
 
 using SetClassFn = void (*)(
@@ -202,78 +218,189 @@ using SetClassFn = void (*)(
     size_t length,
     bool enabled
 );
-using AppendTextFn = ReturnedNode (*)(
+using SetTextFn =
+    void (*)(void* dom, uint32_t generation, uint32_t index, const char* text, size_t length);
+/// Places a child before the sibling @p before, or last when that has generation 0.
+using InsertChildFn = void (*)(
     void* dom,
+    uint32_t parent_generation,
+    uint32_t parent_index,
     uint32_t generation,
     uint32_t index,
-    const char* text,
-    size_t length
+    uint32_t before_generation,
+    uint32_t before_index
 );
-using AppendSpanFn = ReturnedNode (*)(
-    void* document,
+/// Removes a child its keyed slot no longer holds; @p borrowed only detaches it.
+using DiscardChildFn = void (*)(
+    void* dom,
+    uint32_t parent_generation,
+    uint32_t parent_index,
     uint32_t generation,
     uint32_t index,
-    const void* span,
-    const char* name,
-    size_t length
+    uint32_t borrowed
+);
+/// Sets the Rust `String` @p text on a text node, making the node for generation 0.
+using TextNodeFn =
+    ReturnedNode (*)(const void* text, void* dom, uint32_t generation, uint32_t index);
+/// Makes the span of slot @p key of the keyed @p state, as the child of the parent that
+/// @p cursor counts.
+using KeyedSpanFn = void (*)(
+    KeyedSpan* made,
+    void* state,
+    void* dom,
+    uint32_t parent_generation,
+    uint32_t parent_index,
+    size_t key,
+    size_t* cursor
 );
 
 /// @brief Tern's own functions, resolved at load.
 struct Tern {
     SetClassFn set_class{};
-    AppendTextFn append_text{};
-    AppendSpanFn append_span{};
+    SetTextFn set_text{};
+    InsertChildFn insert_child{};
+    DiscardChildFn discard_child{};
+    TextNodeFn text_node{};
+    KeyedSpanFn keyed_span{};
 };
 
 constinit Tern tern{};
 
-/// @brief The commit message nodes one rendering thread has seen, per DOM and slab index.
-class MessageNodes {
-   public:
-    void mark(const void* dom, NodeId node) {
-        generations_[dom][node.index] = node.generation;
-    }
-
-    [[nodiscard]] bool contains(const void* dom, NodeId node) const {
-        const auto nodes = generations_.find(dom);
-        if (nodes == generations_.end()) {
-            return false;
-        }
-        const auto generation = nodes->second.find(node.index);
-        return generation != nodes->second.end() && generation->second == node.generation;
-    }
-
-   private:
-    std::unordered_map<const void*, std::unordered_map<uint32_t, uint32_t>> generations_;
+/// @brief One commit message element and what this library made of its text.
+struct Message {
+    uint32_t generation{};
+    /// The text node Tern keeps in the element; generation 0 before Tern places one.
+    NodeId text;
+    /// The message Tern last set on the text node, unknown right after Tern places it.
+    std::optional<std::string> shown;
+    /// The children after the text node that hold the message from its first code span on.
+    std::vector<NodeId> added;
 };
 
-thread_local MessageNodes message_nodes;
+/// @brief The commit messages of one DOM. Tern reuses slab indices, so both maps stay
+/// within the size of the DOM's slab.
+struct Messages {
+    /// How many nodes the DOM's slab held when this library last looked.
+    size_t nodes{};
+    /// By the slab index of the message element.
+    std::unordered_map<uint32_t, Message> elements;
+    /// Slab index of a message's element by the slab index of its text node.
+    std::unordered_map<uint32_t, uint32_t> text_parents;
 
-/// @brief Size of the span argument Tern's span helper reads its text from.
-constexpr size_t span_size =
-    std::max(layout::span_text_pointer, layout::span_text_length) + sizeof(uint64_t);
+    [[nodiscard]] Message* element(NodeId node) {
+        const auto found = elements.find(node.index);
+        return found != elements.end() && found->second.generation == node.generation
+                   ? &found->second
+                   : nullptr;
+    }
 
-/// @brief Appends @p code to @p parent as an inline code chip.
-ReturnedNode append_code(void* dom, NodeId parent, std::string_view code) {
-    // Tern's span helper reads only the text from its span argument.
-    alignas(uint64_t) std::array<std::byte, span_size> span{};
-    const char* text = code.data();
-    const size_t length = code.size();
-    std::memcpy(span.data() + layout::span_text_pointer, &text, sizeof text);
-    std::memcpy(span.data() + layout::span_text_length, &length, sizeof length);
+    /// The message whose text node is @p text, with the slab index of its element.
+    [[nodiscard]] std::pair<Message*, uint32_t> of_text(NodeId text) {
+        const auto parent = text_parents.find(text.index);
+        if (parent == text_parents.end()) {
+            return {};
+        }
+        const auto found = elements.find(parent->second);
+        return found != elements.end() && found->second.text == text
+                   ? std::pair{&found->second, parent->second}
+                   : std::pair<Message*, uint32_t>{};
+    }
+};
 
-    void* document = static_cast<std::byte*>(dom) - layout::dom_in_document;
-    const ReturnedNode chip =
-        tern.append_span(document, parent.generation, parent.index, span.data(), "sf-t-code", 9);
-    tern.set_class(
-        dom,
-        static_cast<uint32_t>(chip.generation),
-        static_cast<uint32_t>(chip.index),
-        "mono",
-        4,
-        true
-    );
-    return chip;
+/// @brief The node Tern last set text on that is no message's text node, with that text
+/// when it has a backtick: Tern sets a new message's text just before it places the text
+/// node in the message element.
+struct UnplacedText {
+    const void* dom{};
+    NodeId node;
+    std::string text;
+};
+
+/// Tern builds each DOM on one thread, so the state is per thread and needs no lock.
+thread_local std::unordered_map<const void*, Messages> messages;
+thread_local UnplacedText unplaced;
+/// Set while this library builds nodes, which runs Tern's functions through the hooks.
+thread_local bool building = false;
+
+/// @brief Brings what is known of @p dom up to date with the DOM at that address.
+///
+/// Node ids start over in every DOM and a DOM's slab only grows, so a slab shorter than it
+/// was belongs to a new DOM at the address of one that is gone, whose nodes are forgotten.
+Messages& current(const void* dom, Messages& known) {
+    const size_t nodes =
+        *reinterpret_cast<const size_t*>(static_cast<const std::byte*>(dom) + layout::slab_length);
+    if (nodes < known.nodes) {
+        known = {};
+    }
+    known.nodes = nodes;
+    return known;
+}
+
+/// @brief What is known of the messages in @p dom, null before it had any.
+[[nodiscard]] Messages* messages_in(const void* dom) {
+    const auto known = messages.find(dom);
+    return known == messages.end() ? nullptr : &current(dom, known->second);
+}
+
+/// @brief Makes a text node holding @p text as the last child of @p parent.
+NodeId append_text(void* dom, NodeId parent, std::string_view text) {
+    // A Rust `String` of capacity 0 owns no buffer, so Tern reads the text and frees nothing.
+    std::array<uint64_t, 3> string{};
+    string[layout::string_pointer / sizeof(uint64_t)] = reinterpret_cast<uintptr_t>(text.data());
+    string[layout::string_length / sizeof(uint64_t)] = text.size();
+    const ReturnedNode made = tern.text_node(string.data(), dom, 0, 0);
+    const NodeId node{static_cast<uint32_t>(made.generation), static_cast<uint32_t>(made.index)};
+    tern.insert_child(dom, parent.generation, parent.index, node.generation, node.index, 0, 0);
+    return node;
+}
+
+/// @brief Makes an inline code chip holding @p code as the last child of @p parent.
+NodeId append_code(void* dom, NodeId parent, std::string_view code) {
+    // An empty keyed state holds no span for the key, so Tern makes one, and a cursor past
+    // the last child puts it at the end.
+    alignas(uint64_t) std::array<std::byte, layout::keyed_state_size> state{};
+    size_t cursor = SIZE_MAX;
+    KeyedSpan chip;
+    tern.keyed_span(&chip, state.data(), dom, parent.generation, parent.index, 0, &cursor);
+    // `sf-t-code` draws the chip, but Tern's stylesheet scopes it to an `sf-region`, the
+    // root of a surface, so each chip is a region of its own. That root sets its own font:
+    // Tern's monospace at the size its surfaces use.
+    for (const std::string_view name : {"sf-region", "sf-t-code"}) {
+        tern.set_class(dom, chip.node.generation, chip.node.index, name.data(), name.size(), true);
+    }
+    append_text(dom, chip.node, code);
+    return chip.node;
+}
+
+/// @brief Removes the children this library added to @p element for @p message.
+void discard_added(void* dom, NodeId element, Message& message) {
+    for (const NodeId node : message.added) {
+        tern.discard_child(dom, element.generation, element.index, node.generation, node.index, 0);
+    }
+    message.added.clear();
+}
+
+/// @brief Shows @p text in @p element: the part before the first code span in the text
+/// node Tern keeps there, the rest in children added after it.
+void show(void* dom, NodeId element, Message& message, std::string_view text) {
+    building = true;
+    discard_added(dom, element, message);
+    std::vector<Segment> segments = split_code_spans(text);
+    // Tern takes the text as a Rust `&str`, whose pointer is never null.
+    std::string_view first{""};
+    if (!segments.empty() && !segments.front().code) {
+        first = segments.front().text;
+        segments.erase(segments.begin());
+    }
+    tern.set_text(dom, message.text.generation, message.text.index, first.data(), first.size());
+    for (const Segment& segment : segments) {
+        message.added.push_back(
+            segment.code ? append_code(dom, element, segment.text)
+                         : append_text(dom, element, segment.text)
+        );
+    }
+    message.shown = text;
+    building = false;
 }
 
 void set_class_hook(
@@ -285,25 +412,78 @@ void set_class_hook(
     bool enabled
 ) {
     tern.set_class(dom, generation, index, name, length, enabled);
-    if (enabled && std::ranges::contains(message_classes, std::string_view{name, length})) {
-        message_nodes.mark(dom, {generation, index});
+    if (!building && enabled &&
+        std::ranges::contains(message_classes, std::string_view{name, length})) {
+        Message& message = current(dom, messages[dom]).elements[index];
+        if (message.generation != generation) {
+            message = Message{};
+            message.generation = generation;
+        }
     }
 }
 
-ReturnedNode
-append_text_hook(void* dom, uint32_t generation, uint32_t index, const char* text, size_t length) {
+void set_text_hook(
+    void* dom,
+    uint32_t generation,
+    uint32_t index,
+    const char* text,
+    size_t length
+) {
     const std::string_view message{text, length};
-    if (!message.contains('`') || !message_nodes.contains(dom, {generation, index})) {
-        return tern.append_text(dom, generation, index, text, length);
+    if (!building) {
+        if (Messages* known = messages_in(dom)) {
+            if (const auto [shown, element] = known->of_text({generation, index}); shown) {
+                // Tern sets the whole message on every render; the text node holds only its
+                // start, so the message is compared here instead of in Tern.
+                if (shown->shown != message) {
+                    show(dom, {shown->generation, element}, *shown, message);
+                }
+                return;
+            }
+        }
+        unplaced.dom = dom;
+        unplaced.node = {generation, index};
+        unplaced.text.assign(message.contains('`') ? message : std::string_view{});
     }
-    ReturnedNode last{generation, index};
-    for (const Segment& segment : split_code_spans(message)) {
-        last = segment.code ? append_code(dom, {generation, index}, segment.text)
-                            : tern.append_text(
-                                  dom, generation, index, segment.text.data(), segment.text.size()
-                              );
+    tern.set_text(dom, generation, index, text, length);
+}
+
+void insert_child_hook(
+    void* dom,
+    uint32_t parent_generation,
+    uint32_t parent_index,
+    uint32_t generation,
+    uint32_t index,
+    uint32_t before_generation,
+    uint32_t before_index
+) {
+    tern.insert_child(
+        dom, parent_generation, parent_index, generation, index, before_generation, before_index
+    );
+    if (building) {
+        return;
     }
-    return last;
+    Messages* known = messages_in(dom);
+    if (known == nullptr) {
+        return;
+    }
+    const NodeId element{parent_generation, parent_index};
+    const NodeId child{generation, index};
+    Message* message = known->element(element);
+    if (message == nullptr || message->text == child) {
+        return;
+    }
+    // The only child Tern gives a message element is its text node; a new one replaces the
+    // node the added children belong to.
+    building = true;
+    discard_added(dom, element, *message);
+    building = false;
+    message->text = child;
+    message->shown.reset();
+    known->text_parents[index] = parent_index;
+    if (unplaced.dom == dom && unplaced.node == child && !unplaced.text.empty()) {
+        show(dom, element, *message, unplaced.text);
+    }
 }
 
 /// @brief Load address of the executable this library was loaded into.
@@ -333,22 +513,48 @@ append_text_hook(void* dom, uint32_t generation, uint32_t index, const char* tex
 
 [[gnu::constructor]] void install() {
     const uintptr_t base = executable_base();
-    auto* set_class_slot = reinterpret_cast<uintptr_t*>(base + layout::set_class_slot);
-    auto* append_text_slot = reinterpret_cast<uintptr_t*>(base + layout::append_text_slot);
-    if (*set_class_slot != base + layout::set_class ||
-        *append_text_slot != base + layout::append_text) {
+    struct Hook {
+        uintptr_t slot;
+        uintptr_t function;
+        uintptr_t hook;
+    };
+    const std::array hooks{
+        Hook{
+            layout::set_class_slot,
+            layout::set_class,
+            reinterpret_cast<uintptr_t>(&set_class_hook),
+        },
+        Hook{
+            layout::set_text_slot,
+            layout::set_text,
+            reinterpret_cast<uintptr_t>(&set_text_hook),
+        },
+        Hook{
+            layout::insert_child_slot,
+            layout::insert_child,
+            reinterpret_cast<uintptr_t>(&insert_child_hook),
+        },
+    };
+    if (!std::ranges::all_of(hooks, [base](const Hook& hook) {
+            return *reinterpret_cast<uintptr_t*>(base + hook.slot) == base + hook.function;
+        })) {
         std::fputs("tern-inline-code: GOT does not match layout.hpp, leaving Tern as is\n", stderr);
         return;
     }
 
     tern = {
         reinterpret_cast<SetClassFn>(base + layout::set_class),
-        reinterpret_cast<AppendTextFn>(base + layout::append_text),
-        reinterpret_cast<AppendSpanFn>(base + layout::append_span),
+        reinterpret_cast<SetTextFn>(base + layout::set_text),
+        reinterpret_cast<InsertChildFn>(base + layout::insert_child),
+        reinterpret_cast<DiscardChildFn>(base + layout::discard_child),
+        reinterpret_cast<TextNodeFn>(base + layout::text_node),
+        reinterpret_cast<KeyedSpanFn>(base + layout::keyed_span),
     };
-    if (!overwrite(set_class_slot, reinterpret_cast<uintptr_t>(&set_class_hook)) ||
-        !overwrite(append_text_slot, reinterpret_cast<uintptr_t>(&append_text_hook))) {
-        std::perror("tern-inline-code: cannot write Tern's GOT");
+    for (const Hook& hook : hooks) {
+        if (!overwrite(reinterpret_cast<uintptr_t*>(base + hook.slot), hook.hook)) {
+            std::perror("tern-inline-code: cannot write Tern's GOT");
+            return;
+        }
     }
 }
 

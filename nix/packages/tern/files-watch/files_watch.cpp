@@ -3,19 +3,17 @@
  * @brief Keeps the Files pane's Git change marks current.
  *
  * The Files pane reads Git status again when inotify reports a change in a folder it has
- * listed, and asks inotify only for entries appearing, going, moving and changing
- * attributes. A file written in place, a change in a folder the tree never opened, and a
- * commit or `git add` report nothing, so the marks stay as they were until some other
- * change comes.
+ * listed: an entry appearing, going, moving, changing attributes or closed after writing.
+ * A change in a folder the tree never opened, and a commit or `git add`, report nothing,
+ * so the marks stay as they were until some other change comes.
  *
  * Tern's executable links this library, whose `inotify_add_watch`, `read` and `close`
  * stand in front of libc's. For a watch one of the pane's threads starts in a Git work tree:
  *
  * - a worker thread adds every folder below the pane's to the same inotify instance, and
  *   the Git folder of every work tree among them with its `logs`;
- * - a file closed after writing in any of these folders, and any other change in one the
- *   pane does not watch itself, reaches the pane as an attribute change: of that file, or
- *   of the entry, in the nearest folder the pane watches, that holds the changed one.
+ * - a change in one of these folders reaches the pane as an attribute change of the
+ *   entry, in the nearest folder the pane watches, that holds the changed one.
  *
  * Tern reads Git status only once a pane's watches fell silent, so the hook reports in
  * rounds at least `report_gap` apart: a build writing below the tree without a pause
@@ -47,9 +45,9 @@
 #include <cstring>
 #include <deque>
 #include <functional>
-#include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,12 +58,9 @@
 
 namespace tern_files_watch {
 
-/// @brief The events the Files pane asks inotify for.
-constexpr uint32_t pane_events =
-    IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF;
-
-/// @brief The events the pane's folders and the hook's own report.
-constexpr uint32_t watched_events = pane_events | IN_CLOSE_WRITE;
+/// @brief The events the Files pane asks inotify for, and the hook for its own folders.
+constexpr uint32_t pane_events = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO |
+                                 IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF;
 
 /// @brief Folders the hook watches per pane watch at the most, nearest the pane's first;
 /// the kernel keeps about a kilobyte for each.
@@ -111,9 +106,8 @@ struct Watch {
     std::unordered_map<std::string, int, PathHash, std::equal_to<>> pane_folders;
     /// @brief The hook's watches it removed, until their IN_IGNORED arrives.
     std::unordered_set<int> removed;
-    /// @brief Attribute changes for the pane to read: its watch and the entry there, and
-    /// whether the entry is a folder.
-    std::map<std::pair<int, std::string>, bool> pending;
+    /// @brief Attribute changes for the pane to read: its watch and the folder entry there.
+    std::set<std::pair<int, std::string>> pending;
     /// @brief When the pane reads `pending`; while nothing is pending, the earliest time
     /// it may.
     Clock::time_point due;
@@ -272,7 +266,7 @@ Added add(int fd, uint64_t id, const std::string& folder, Folder role) {
     if (watch.own >= max_folders) {
         return Added::full;
     }
-    const int wd = real_add_watch(fd, folder.c_str(), watched_events | IN_ONLYDIR | IN_DONT_FOLLOW);
+    const int wd = real_add_watch(fd, folder.c_str(), pane_events | IN_ONLYDIR | IN_DONT_FOLLOW);
     if (wd < 0) {
         return Added::failed;
     }
@@ -479,15 +473,15 @@ void work() {
     }
 }
 
-/// @brief Has the pane read, with the hook's next round, an attribute change of @p entry
-/// in the folder of its watch @p wd. The caller holds the lock.
-void report(State& s, Watch& watch, int wd, std::string_view entry, bool is_folder) {
+/// @brief Has the pane read, with the hook's next round, an attribute change of the
+/// folder @p entry in the folder of its watch @p wd. The caller holds the lock.
+void report(State& s, Watch& watch, int wd, std::string_view entry) {
     if (watch.pending.empty()) {
         watch.due = std::max(watch.due, Clock::now() + settle);
         watch.wake = true;
         rouse(s);
     }
-    watch.pending.try_emplace({wd, std::string{entry}}, is_folder);
+    watch.pending.emplace(wd, std::string{entry});
 }
 
 /// @brief Updates the hook's state for @p event and returns whether the pane gets it as
@@ -528,11 +522,7 @@ bool take_event(State& s, int fd, Watch& watch, const inotify_event& event, std:
         return true;
     }
     if (kind == Kind::pane) {
-        if ((event.mask & IN_CLOSE_WRITE) == 0) {
-            return true;
-        }
-        report(s, watch, event.wd, name, false);
-        return false;
+        return true;
     }
     if ((event.mask & (IN_DELETE_SELF | IN_MOVE_SELF)) != 0 ||
         (kind == Kind::git && name != "index" && name != "HEAD") ||
@@ -540,7 +530,7 @@ bool take_event(State& s, int fd, Watch& watch, const inotify_event& event, std:
         return false;
     }
     if (const auto entry = pane_entry(watch, folder)) {
-        report(s, watch, entry->first, entry->second, true);
+        report(s, watch, entry->first, entry->second);
     }
     return false;
 }
@@ -583,7 +573,7 @@ std::optional<size_t> translate(State& s, int fd, Watch& watch, std::byte* buffe
 size_t deliver(Watch& watch, std::byte* buffer, size_t used, size_t size) {
     for (auto next = watch.pending.begin(); next != watch.pending.end();
          next = watch.pending.erase(next)) {
-        const auto& [wd, entry] = next->first;
+        const auto& [wd, entry] = *next;
         const auto folder = watch.folders.find(wd);
         if (folder == watch.folders.end() || folder->second.kind != Kind::pane) {
             continue;
@@ -595,7 +585,7 @@ size_t deliver(Watch& watch, std::byte* buffer, size_t used, size_t size) {
             break;
         }
         event.wd = wd;
-        event.mask = IN_ATTRIB | (next->second ? IN_ISDIR : 0);
+        event.mask = IN_ATTRIB | IN_ISDIR;
         event.len = static_cast<uint32_t>(length);
         std::memcpy(buffer + used, &event, sizeof event);
         std::memset(buffer + used + sizeof event, 0, length);
@@ -667,7 +657,7 @@ inotify_add_watch(int fd, const char* path, uint32_t mask) noexcept {
     }
     State& s = state();
     const std::lock_guard lock{s.mutex};
-    const int wd = real_add_watch(fd, path, mask | IN_CLOSE_WRITE);
+    const int wd = real_add_watch(fd, path, mask);
     if (wd < 0) {
         return wd;
     }

@@ -8,11 +8,13 @@
 """Locate the Tern internals the inline-code hook uses and write them as a C++ header.
 
 Tern ships stripped and its internal addresses move with every release, so nothing here is
-an address. The Git block's class names lead to Tern's set-class function, and the one
-function that passes its own arguments to it as a class and appends its span argument's
-text is the helper that appends a classed span; the helper's data flow then identifies the
-append-text function and the struct offsets they use. Any mismatch fails the build instead
-of hooking code that changed.
+an address. The Git block's class names lead to Tern's set-class function and to what Tern
+does next with each element it gives such a class: it passes the element to a keyed-text
+function, which gets the element's text node from a text-node function and places it with
+the insert-child function. Following those calls gives the three GOT slots the hook
+swaps, set-class, set-text and insert-child, and the functions it builds chips with, down
+to the keyed-span function that makes the commit list's subject element. Any mismatch
+fails the build instead of hooking code that changed.
 """
 
 import mmap
@@ -20,12 +22,12 @@ import re
 import struct
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
 import typer
-from capstone import CS_ARCH_X86, CS_MODE_64, Cs, CsInsn
+from capstone import CS_AC_WRITE, CS_ARCH_X86, CS_GRP_JUMP, CS_MODE_64, Cs, CsInsn
 from capstone.x86 import (
     X86_OP_IMM,
     X86_OP_MEM,
@@ -36,6 +38,8 @@ from capstone.x86 import (
 
 # Classes of the elements holding commit subjects and bodies; must match inline_code.cpp.
 MESSAGE_CLASSES = ("kg-subj", "kg-sum", "ki-subject", "ki-body")
+# The message element a chip is made like: a span, filled through the text-node function.
+SPAN_CLASS = "kg-subj"
 
 PT_LOAD, PT_DYNAMIC, PT_NOTE = 1, 2, 4
 PF_X = 1
@@ -63,6 +67,21 @@ FULL_REGISTER = {
 RIP_LEA = re.compile(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.DOTALL)
 # `push rbp; mov rbp, rsp`: Tern keeps frame pointers, so this opens its functions.
 PROLOGUE = b"\x55\x48\x89\xe5"
+# `call rel32`.
+CALL = 0xE8
+# Instructions that copy a value unchanged or widened.
+MOVES = ("mov", "movzx", "movsx", "movsxd")
+# How many instructions after loading a class Tern passes it on; 14 at most in the builds
+# seen.
+CLASS_WINDOW = 32
+# How many instructions lie between classing a message element and giving it its text; 90
+# at most in the builds seen.
+TEXT_WINDOW = 256
+# How many bytes before loading a subject's class Tern makes its element; 28 at most in the
+# builds seen.
+MAKER_WINDOW = 64
+# The longest function followed whole; the keyed functions have some 200 instructions.
+FUNCTION_LIMIT = 1024
 
 
 class LocateError(Exception):
@@ -78,32 +97,141 @@ class Segment:
 
 
 @dataclass(frozen=True)
-class Value:
-    """Register content relative to a function argument: `param + offset`, or the word
-    loaded from that address when `loaded`."""
+class Entry:
+    """What a register held where a walk began: at a function's entry, an argument."""
 
-    param: str
-    offset: int = 0
-    loaded: bool = False
+    register: str
+
+
+@dataclass(frozen=True)
+class Slot:
+    """What a frame slot holds that the walk never saw written: a stack argument from 0x10
+    up, else what a caller left or a callee wrote there."""
+
+    offset: int
+
+
+@dataclass(frozen=True)
+class Constant:
+    value: int
+
+
+@dataclass(frozen=True)
+class Literal:
+    """Address of data in the image."""
+
+    address: int
+
+
+@dataclass(frozen=True)
+class Result:
+    """What the call at `call` returned in `register`."""
+
+    call: int
+    register: str
+
+
+# A value the walk can name; `Load` is the value a `Memory` place holds.
+type Term = Entry | Slot | Constant | Literal | Result | Load
+
+
+@dataclass(frozen=True)
+class Memory:
+    """The place `base + index * scale + offset`."""
+
+    base: Term
+    offset: int
+    index: Term | None = None
+    scale: int = 1
+
+
+@dataclass(frozen=True)
+class Load:
+    """What the place `source` holds."""
+
+    source: Memory
+
+
+# Base of the places in the walked function's own frame.
+FRAME = Entry("rbp")
 
 
 @dataclass(frozen=True)
 class Call:
     address: int
-    # GOT slot of `call qword ptr [rip + disp]`, or None for a direct call.
+    # GOT slot of `call qword ptr [rip + disp]`, or None for any other call.
     slot: int | None
+    # None for a call through a register.
     target: int | None
-    arguments: dict[str, Value | None]
+    arguments: dict[str, Term | None]
 
 
 @dataclass(frozen=True)
-class SpanHelper:
-    address: int
+class Access:
+    """An instruction reading or writing a known place; `value` is what a move stored."""
+
+    memory: Memory
+    size: int
+    written: bool
+    value: Term | None = None
+
+
+@dataclass(frozen=True)
+class Compare:
+    """A `cmp` of two known values."""
+
+    left: Term
+    right: Term
+
+
+@dataclass(frozen=True)
+class Return:
+    rax: Term | None
+    rdx: Term | None
+
+
+@dataclass(frozen=True)
+class Truncated:
+    """The walk reached its instruction limit with code left to follow."""
+
+
+type Event = Call | Access | Compare | Return | Truncated
+
+
+@dataclass(frozen=True)
+class KeyedText:
+    insert_child_slot: int
+    discard_child: int
+    text_node: int
+
+
+@dataclass(frozen=True)
+class TextNode:
+    set_text_slot: int
+    string_pointer: int
+    string_length: int
+
+
+@dataclass(frozen=True)
+class KeyedSpan:
+    # Bytes of its state the function uses for key 0.
+    state_size: int
+    # Offset in the DOM of the number of nodes its slab holds.
+    slab_length: int
+
+
+@dataclass(frozen=True)
+class Layout:
     set_class_slot: int
-    append_text_slot: int
-    dom_in_document: int
-    text_pointer: int
-    text_length: int
+    set_text_slot: int
+    insert_child_slot: int
+    discard_child: int
+    text_node: int
+    keyed_span: int
+    keyed_state_size: int
+    slab_length: int
+    string_pointer: int
+    string_length: int
 
 
 class Image:
@@ -178,6 +306,12 @@ class Image:
         except LocateError:
             return False
 
+    def is_function(self, vaddr: int) -> bool:
+        if not self.is_code(vaddr):
+            return False
+        offset = self.file_offset(vaddr)
+        return self.data[offset : offset + len(PROLOGUE)] == PROLOGUE
+
     def slot_target(self, slot: int) -> int | None:
         """Function a GOT slot holds after relocation."""
         if slot in self.relative:
@@ -212,25 +346,6 @@ class Image:
                     sites.setdefault(target, []).append(site)
         return sites
 
-    def slot_callers(self, slot: int) -> set[int]:
-        """Entries of the functions calling through GOT `slot`: the nearest prologue before
-        each `call [rip + disp]`."""
-        entries = set()
-        for segment in self.segments:
-            if not segment.executable:
-                continue
-            position = segment.offset
-            end = segment.offset + segment.size
-            while (position := self.data.find(b"\xff\x15", position, end)) >= 0:
-                (disp,) = struct.unpack_from("<i", self.data, position + 2)
-                site = segment.vaddr + position - segment.offset
-                if site + 6 + disp == slot:
-                    entry = self.data.rfind(PROLOGUE, segment.offset, position)
-                    if entry >= 0:
-                        entries.add(segment.vaddr + entry - segment.offset)
-                position += 1
-        return entries
-
     def instructions(self, vaddr: int, limit: int) -> Iterator[CsInsn]:
         offset = self.file_offset(vaddr)
         code = self.data[offset : offset + limit * 15]
@@ -244,289 +359,672 @@ def register(insn: CsInsn, reg: int) -> str:
     return FULL_REGISTER.get(insn.reg_name(reg), "")
 
 
-def trace_calls(image: Image, entry: int) -> tuple[list[Call], list[Value]] | None:
-    """Follows argument-relative values through one function's straight-line code.
+@dataclass
+class State:
+    """Register and frame contents along one path as terms, None where unknown.
 
-    Returns every call with its argument values, and every argument-relative address the
-    function dereferences, computes or passes on; None for a function that does not return
-    within 400 instructions.
-    """
-    registers: dict[str, Value | None] = {
-        name: Value(name) for name in ARGUMENT_REGISTERS
-    }
-    frame: dict[int, Value | None] = {}
-    calls: list[Call] = []
-    accesses: list[Value] = []
+    A frame slot keeps what the function stored in it across calls."""
 
-    def address_of(insn: CsInsn, operand) -> Value | None:
-        memory = operand.mem
-        if memory.index != X86_REG_INVALID or memory.base in (
-            X86_REG_INVALID,
-            X86_REG_RIP,
-        ):
+    registers: dict[str, Term | None] = field(default_factory=dict)
+    # By offset from rbp: the term stored and how many bytes it covers.
+    frame: dict[int, tuple[Term | None, int]] = field(default_factory=dict)
+
+    def copy(self) -> Self:
+        return replace(self, registers=dict(self.registers), frame=dict(self.frame))
+
+    def register(self, name: str) -> Term | None:
+        return self.registers.get(name, Entry(name))
+
+    def memory(self, insn: CsInsn, operand) -> Memory | None:
+        """The place a memory operand names, None when a register in it is unknown."""
+        base = register(insn, operand.mem.base)
+        indexed = operand.mem.index != X86_REG_INVALID
+        if base == "rbp":
+            return None if indexed else Memory(FRAME, operand.mem.disp)
+        if not base or (base_term := self.register(base)) is None:
             return None
-        base = registers.get(register(insn, memory.base))
-        if base is None or base.loaded:
+        if not indexed:
+            return Memory(base_term, operand.mem.disp)
+        if (index := self.register(register(insn, operand.mem.index))) is None:
             return None
-        return Value(base.param, base.offset + memory.disp)
+        return Memory(base_term, operand.mem.disp, index, operand.mem.scale)
 
-    for insn in image.instructions(entry, 400):
-        if insn.mnemonic == "ret":
-            return calls, accesses
-        operands = insn.operands
-        accesses += [
-            address
-            for operand in operands
-            if operand.type == X86_OP_MEM and (address := address_of(insn, operand))
-        ]
+    def value(self, insn: CsInsn, operand) -> Term | None:
+        """What an operand holds before the instruction runs."""
+        if operand.type == X86_OP_REG:
+            return self.register(register(insn, operand.reg))
+        if operand.type == X86_OP_IMM:
+            return Constant(operand.imm)
+        if memory := self.memory(insn, operand):
+            return self.load(memory, operand.size)
+        return None
 
-        if insn.mnemonic == "call":
-            (operand,) = operands
-            slot = target = None
-            if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
-                slot = insn.address + insn.size + operand.mem.disp
-                target = image.slot_target(slot)
-            elif operand.type == X86_OP_IMM:
-                target = operand.imm
-            arguments = {name: registers.get(name) for name in ARGUMENT_REGISTERS}
-            # An argument still in its own register may just be left over, not passed on.
-            accesses += [
-                value
-                for name, value in arguments.items()
-                if value and not value.loaded and value != Value(name)
-            ]
-            calls.append(Call(insn.address, slot, target, arguments))
-            for name in CALLER_SAVED:
-                registers.pop(name, None)
-            continue
-
-        if (
-            insn.mnemonic in ("mov", "lea")
-            and len(operands) == 2
-            and operands[0].size == 8
-        ):
-            destination, source = operands
-            if destination.type == X86_OP_REG:
-                name = register(insn, destination.reg)
-                if source.type == X86_OP_REG:
-                    registers[name] = registers.get(register(insn, source.reg))
-                elif source.type == X86_OP_MEM and insn.mnemonic == "lea":
-                    registers[name] = address_of(insn, source)
-                elif (
-                    source.type == X86_OP_MEM
-                    and register(insn, source.mem.base) == "rbp"
-                ):
-                    registers[name] = frame.get(source.mem.disp)
-                elif source.type == X86_OP_MEM and (
-                    address := address_of(insn, source)
-                ):
-                    registers[name] = Value(address.param, address.offset, loaded=True)
-                else:
-                    registers[name] = None
-                continue
-            if (
-                destination.type == X86_OP_MEM
-                and register(insn, destination.mem.base) == "rbp"
-            ):
-                if source.type == X86_OP_REG:
-                    frame[destination.mem.disp] = registers.get(
-                        register(insn, source.reg)
-                    )
-                else:
-                    frame.pop(destination.mem.disp, None)
-                continue
-
-        for operand in operands:
-            if operand.type == X86_OP_MEM and register(insn, operand.mem.base) == "rbp":
-                frame.pop(operand.mem.disp, None)
-        for reg in insn.regs_access()[1]:
-            registers.pop(register(insn, reg), None)
-    return None
-
-
-def follow_class_literal(image: Image, site: int, name: str) -> Call | None:
-    """The call a class literal loaded at `site` is passed to, with its length alongside.
-
-    Tern passes a class as (pointer, length) in rcx/r8 to set_class and in r8/r9 to the
-    span helper.
-    """
-    instructions = image.instructions(site, 16)
-    lea = next(instructions)
-    length_register = {"rcx": "r8d", "r8": "r9d"}.get(
-        register(lea, lea.operands[0].reg)
-    )
-    length_seen = False
-    for insn in instructions:
-        operands = insn.operands
-        if (
-            insn.mnemonic == "mov"
-            and operands[0].type == X86_OP_REG
-            and insn.reg_name(operands[0].reg) == length_register
-            and operands[1].type == X86_OP_IMM
-            and operands[1].imm == len(name)
-        ):
-            length_seen = True
-        elif insn.mnemonic == "call":
-            (operand,) = operands
-            if not length_seen:
+    def load(self, memory: Memory, size: int) -> Term | None:
+        if memory.base != FRAME:
+            return Load(memory)
+        for offset, (term, covered) in self.frame.items():
+            if offset == memory.offset and covered >= size:
+                return term
+            if offset < memory.offset + size and memory.offset < offset + covered:
                 return None
-            if operand.type == X86_OP_IMM:
-                return Call(insn.address, None, operand.imm, {})
-            if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
-                slot = insn.address + insn.size + operand.mem.disp
-                return Call(insn.address, slot, image.slot_target(slot), {})
-            return None
+        return Slot(memory.offset)
+
+    def store(self, memory: Memory, size: int, term: Term | None) -> None:
+        if memory.base != FRAME:
+            return
+        for offset, (_, covered) in list(self.frame.items()):
+            if offset < memory.offset + size and memory.offset < offset + covered:
+                del self.frame[offset]
+        self.frame[memory.offset] = (term, size)
+
+
+def step(image: Image, insn: CsInsn, state: State) -> Iterator[Event]:
+    """Applies one instruction to `state` and reports what it calls, accesses or returns."""
+    operands = insn.operands
+    if insn.mnemonic == "call":
+        (operand,) = operands
+        slot = target = None
+        if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
+            slot = insn.address + insn.size + operand.mem.disp
+            target = image.slot_target(slot)
+        elif operand.type == X86_OP_IMM:
+            target = operand.imm
+        arguments = {name: state.register(name) for name in ARGUMENT_REGISTERS}
+        yield Call(insn.address, slot, target, arguments)
+        for name in CALLER_SAVED:
+            state.registers[name] = None
+        for name in ("rax", "rdx"):
+            state.registers[name] = Result(insn.address, name)
+        return
+    if (
+        insn.mnemonic == "jmp"
+        and operands[0].type == X86_OP_MEM
+        and operands[0].mem.base == X86_REG_RIP
+    ):
+        # A jump through a GOT slot ends the function in a call of what the slot holds.
+        slot = insn.address + insn.size + operands[0].mem.disp
+        arguments = {name: state.register(name) for name in ARGUMENT_REGISTERS}
+        yield Call(insn.address, slot, image.slot_target(slot), arguments)
+        return
+    if insn.mnemonic == "ret":
+        yield Return(state.register("rax"), state.register("rdx"))
+        return
+    if insn.mnemonic == "lea":
+        destination, source = operands
+        state.registers[register(insn, destination.reg)] = (
+            Literal(insn.address + insn.size + source.mem.disp)
+            if source.mem.base == X86_REG_RIP
+            else None
+        )
+        return
+
+    if insn.mnemonic in MOVES and len(operands) == 2:
+        destination, source = operands
+        value = state.value(insn, source)
+        if source.type == X86_OP_MEM and (memory := state.memory(insn, source)):
+            yield Access(memory, source.size, written=False)
+        if destination.type == X86_OP_REG:
+            # A write to the low byte or word leaves the rest of the register.
+            state.registers[register(insn, destination.reg)] = (
+                value if destination.size >= 4 else None
+            )
+        elif memory := state.memory(insn, destination):
+            state.store(memory, destination.size, value)
+            yield Access(memory, destination.size, written=True, value=value)
+        return
+
+    if (
+        insn.mnemonic == "xor"
+        and operands[0].type == operands[1].type == X86_OP_REG
+        and operands[0].reg == operands[1].reg
+    ):
+        state.registers[register(insn, operands[0].reg)] = Constant(0)
+        return
+
+    if insn.mnemonic == "cmp":
+        left, right = (state.value(insn, operand) for operand in operands)
+        if left is not None and right is not None:
+            yield Compare(left, right)
+    for operand in operands:
+        if operand.type == X86_OP_MEM and (memory := state.memory(insn, operand)):
+            written = bool(operand.access & CS_AC_WRITE)
+            if written:
+                state.store(memory, operand.size, None)
+            yield Access(memory, operand.size, written)
+    for reg in insn.regs_access()[1]:
+        if name := register(insn, reg):
+            state.registers[name] = None
+
+
+def walk(image: Image, start: int, limit: int) -> Iterator[Event]:
+    """Follows the code from `start` along every path, each instruction once with the
+    state of the first path to reach it: the fall-through of a conditional jump first, its
+    target once that path has ended. A path ends where it returns, traps, jumps through a
+    register or runs into the next function. Ends with `Truncated` when more than `limit`
+    instructions are reachable."""
+    pending = [(start, State())]
+    seen: set[int] = set()
+    while pending:
+        address, state = pending.pop()
+        if not image.is_code(address):
+            continue
+        for insn in image.instructions(address, limit):
+            if insn.address in seen:
+                break
+            if insn.address != start and image.is_function(insn.address):
+                break
+            if len(seen) == limit:
+                yield Truncated()
+                return
+            seen.add(insn.address)
+            yield from step(image, insn, state)
+            if insn.mnemonic in ("ret", "ud2", "int3"):
+                break
+            if insn.group(CS_GRP_JUMP):
+                (operand,) = insn.operands
+                unconditional = insn.mnemonic == "jmp"
+                if operand.type == X86_OP_IMM:
+                    pending.append(
+                        (operand.imm, state if unconditional else state.copy())
+                    )
+                if unconditional or operand.type != X86_OP_IMM:
+                    break
+
+
+def function_events(image: Image, entry: int) -> list[Event]:
+    events = list(walk(image, entry, FUNCTION_LIMIT))
+    if events and isinstance(events[-1], Truncated):
+        raise LocateError(
+            f"function at {entry:#x} has more than {FUNCTION_LIMIT} instructions"
+        )
+    return events
+
+
+def slot_calls(events: list[Event]) -> list[Call]:
+    return [
+        event for event in events if isinstance(event, Call) and event.slot is not None
+    ]
+
+
+def class_use(image: Image, site: int, literal: int, name: str) -> Call | None:
+    """The call that sets the class whose literal is loaded at `site`; None when the literal
+    is used some other way, as the start of a longer class is.
+
+    Tern calls set_class(dom, node, class, enabled) with the class as (pointer, length) in
+    rcx/r8 and the flag in r9."""
+    for event in walk(image, site, CLASS_WINDOW):
+        if isinstance(event, Call):
+            given = [event.arguments[name] for name in ("rcx", "r8", "r9")]
+            wanted = [Literal(literal), Constant(len(name)), Constant(1)]
+            return event if given == wanted else None
     return None
 
 
-def analyse_span_helper(
-    image: Image, address: int, set_class_slot: int
-) -> SpanHelper | None:
-    """Reads what `append_span(document, parent, span, class)` at `address` calls:
-    set_class(dom, node, class) and append_text(dom, node, span.ptr, span.len).
+def text_call(image: Image, site: int, name: str) -> Call:
+    """The call that gives the element classed at `site` its text: after
+    set_class(dom, element, class), the first direct call that takes the same DOM in rsi
+    and the element in edx:ecx, as a keyed-text function takes its parent."""
+    events = walk(image, site, TEXT_WINDOW)
+    set_class = next(event for event in events if isinstance(event, Call))
+    element = [set_class.arguments[name] for name in ("rdi", "rsi", "rdx")]
+    if None in element:
+        raise LocateError(f"cannot tell which element gets `{name}` at {site:#x}")
+    for event in events:
+        if (
+            isinstance(event, Call)
+            and event.slot is None
+            and event.target is not None
+            and [event.arguments[name] for name in ("rsi", "rdx", "rcx")] == element
+        ):
+            return event
+    raise LocateError(
+        f"nothing takes the `{name}` element classed at {site:#x} as the parent of its "
+        f"text within {TEXT_WINDOW} instructions"
+    )
 
-    Returns None for a function that does not make those two calls, and fails for one that
-    makes them in a way the hook cannot use."""
-    if (trace := trace_calls(image, address)) is None:
-        return None
-    calls, accesses = trace
-    set_class = [
+
+def returns_element(image: Image, call: int, set_class: Call) -> bool:
+    """Whether the call at `call` makes the element `set_class` classes: Tern reads the
+    element's id and whether it is fresh from the frame right after the call, and classes
+    the fresh element before calling anything else."""
+    events = walk(image, call, CLASS_WINDOW + MAKER_WINDOW)
+    first = next(events, None)
+    if not isinstance(first, Call) or first.address != call:
+        return False
+    read: set[tuple[int, int]] = set()
+    for event in events:
+        if isinstance(event, Access) and event.memory.base == FRAME:
+            read.add((event.memory.offset, event.size))
+        elif isinstance(event, Call):
+            generation = event.arguments["rsi"]
+            return (
+                event.address == set_class.address
+                and isinstance(generation, Slot)
+                and event.arguments["rdx"] == Slot(generation.offset + 4)
+                and (generation.offset + 8, 1) in read
+            )
+    return False
+
+
+def element_maker(image: Image, site: int, set_class: Call) -> int:
+    """The function whose call just before the class load at `site` makes the element
+    `set_class` classes."""
+    offset = image.file_offset(site)
+    makers = []
+    for back in range(5, MAKER_WINDOW):
+        if image.data[offset - back] != CALL:
+            continue
+        call = site - back
+        (displacement,) = struct.unpack_from("<i", image.data, offset - back + 1)
+        target = call + 5 + displacement
+        if image.is_function(target) and returns_element(image, call, set_class):
+            makers.append(target)
+    if len(makers) != 1:
+        raise LocateError(
+            f"found {len(makers)} calls making the element classed at {site:#x}, want 1"
+        )
+    return makers[0]
+
+
+def analyse_keyed_text(image: Image, function: int) -> KeyedText:
+    """Reads what `keyed_text(state, dom, parent, key, cursor, text)` at `function` calls:
+    text_node(text, dom, node) for the text node of its key, insert_child(dom, parent,
+    node, before) with the node that returned, and discard_child(dom, parent, node,
+    borrowed) with the node and the flag its state held for the key."""
+    state, dom, parent, key = (
+        Entry("rdi"),
+        Entry("rsi"),
+        [Entry("rdx"), Entry("rcx")],
+        Entry("r8"),
+    )
+    calls = slot_calls(function_events(image, function))
+    on_parent = [
         call
         for call in calls
-        if call.slot == set_class_slot
-        and call.arguments["rcx"] == Value("r8")
-        and call.arguments["r8"] == Value("r9")
+        if [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
     ]
-    append_text = [
-        call
-        for call in calls
-        if call.slot
-        and (text := call.arguments["rcx"])
-        and (length := call.arguments["r8"])
-        and text.param == length.param == "rcx"
-        and text.loaded
-        and length.loaded
-    ]
-    if len(set_class) != 1 or len(append_text) != 1:
+    with_dom = {call.address: call for call in calls if call.arguments["rsi"] == dom}
+
+    def made(call: Call) -> Call | None:
+        """The call whose result `call` takes as its node."""
+        generation = call.arguments["rcx"]
+        if (
+            isinstance(generation, Result)
+            and generation.register == "rax"
+            and call.arguments["r8"] == Result(generation.call, "rdx")
+        ):
+            return with_dom.get(generation.call)
         return None
-    (set_class_call,) = set_class
-    (append_text_call,) = append_text
-    dom = set_class_call.arguments["rdi"]
-    if (
-        dom is None
-        or dom.param != "rdi"
-        or dom.loaded
-        or dom != append_text_call.arguments["rdi"]
+
+    def kept(call: Call) -> bool:
+        """Whether `call` takes the node and the flag the state holds for the key."""
+        generation, index, borrowed = (
+            call.arguments[name] for name in ARGUMENT_REGISTERS[3:]
+        )
+        return (
+            isinstance(generation, Load)
+            and generation.source.base == state
+            and generation.source.index == key
+            and index
+            == Load(replace(generation.source, offset=generation.source.offset + 4))
+            and isinstance(borrowed, Load)
+            and borrowed.source.base == state
+            and borrowed.source.index == key
+        )
+
+    inserts = {call.slot for call in on_parent if made(call)}
+    text_nodes = {maker.target for call in on_parent if (maker := made(call))}
+    discards = {call.target for call in on_parent if kept(call)}
+    if len(inserts) != 1 or len(text_nodes) != 1 or len(discards) != 1:
+        raise LocateError(
+            f"keyed-text function at {function:#x} places its node through "
+            f"{len(inserts)} GOT slots, gets it from {len(text_nodes)} functions and "
+            f"discards the node it held through {len(discards)}, want 1 each"
+        )
+    (insert_child_slot,) = inserts
+    (text_node,) = text_nodes
+    (discard_child,) = discards
+    for target in (text_node, discard_child):
+        if target is None or not image.is_code(target):
+            raise LocateError(
+                f"keyed-text function at {function:#x} calls through a GOT slot that "
+                f"does not hold a function"
+            )
+    return KeyedText(insert_child_slot, discard_child, text_node)
+
+
+def forwarding_slot(image: Image, function: int) -> int:
+    """GOT slot through which `function` calls with the five arguments it was given."""
+    given = [Entry(name) for name in ARGUMENT_REGISTERS[:5]]
+    slots = {
+        call.slot
+        for call in slot_calls(function_events(image, function))
+        if [call.arguments[name] for name in ARGUMENT_REGISTERS[:5]] == given
+    }
+    if len(slots) != 1:
+        raise LocateError(
+            f"function at {function:#x} passes its arguments on through {len(slots)} GOT "
+            f"slots, want 1"
+        )
+    (slot,) = slots
+    return slot
+
+
+def analyse_text_node(image: Image, function: int) -> TextNode:
+    """Reads what `text_node(text, dom, node)` at `function` does: set_text(dom, node,
+    text.ptr, text.len), with the node it is given, which it also returns. It calls
+    set_text through its GOT slot, or a function that passes those arguments on through
+    the slot unless something else takes the text.
+
+    The text is a Rust `String`, three words the hook fills in itself."""
+    text, dom, node = Entry("rdi"), Entry("rsi"), [Entry("rdx"), Entry("rcx")]
+    events = function_events(image, function)
+    setters = [
+        call
+        for call in events
+        if isinstance(call, Call)
+        and call.target is not None
+        and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *node]
+        and all(
+            isinstance(part := call.arguments[name], Load)
+            and part.source.base == text
+            and part.source.index is None
+            for name in ("rcx", "r8")
+        )
+    ]
+    if len(setters) != 1:
+        raise LocateError(
+            f"text-node function at {function:#x} sets its text through {len(setters)} "
+            f"calls, want 1"
+        )
+    (set_text,) = setters
+    pointer = set_text.arguments["rcx"].source.offset
+    length = set_text.arguments["r8"].source.offset
+    fields = {
+        event.memory.offset
+        for event in events
+        if isinstance(event, Access) and event.memory.base == text
+    }
+    if fields != {0, 8, 16} or pointer == length:
+        raise LocateError(
+            f"text-node function at {function:#x} reads its text at "
+            f"{sorted(fields)}, want the three words of a String"
+        )
+    returns = [event for event in events if isinstance(event, Return)]
+    if not returns or any([event.rax, event.rdx] != node for event in returns):
+        raise LocateError(
+            f"text-node function at {function:#x} does not return the node it is given"
+        )
+    slot = set_text.slot
+    if slot is None:
+        slot = forwarding_slot(image, set_text.target)
+    target = image.slot_target(slot)
+    if target is None or not image.is_code(target):
+        raise LocateError(f"GOT slot {slot:#x} does not hold a function")
+    return TextNode(slot, pointer, length)
+
+
+def calls_slot(image: Image, function: int, slot: int, hops: int) -> bool:
+    """Whether `function` calls through `slot`, itself or in a function it calls directly
+    at most `hops` calls on."""
+    return any(
+        isinstance(event, Call)
+        and (
+            event.slot == slot
+            or (
+                hops > 0
+                and event.slot is None
+                and event.target is not None
+                and calls_slot(image, event.target, slot, hops - 1)
+            )
+        )
+        for event in walk(image, function, FUNCTION_LIMIT)
+    )
+
+
+def check_text_path(
+    image: Image, function: int, name: str, insert_child_slot: int, set_text_slot: int
+) -> None:
+    """Checks that the keyed-text function a message class uses sets its text through the
+    set-text slot, itself or in a function it hands the DOM or one that function calls, and
+    places the text node in its parent through the insert-child slot: the two calls the
+    hook stands in front of."""
+    dom, parent = Entry("rsi"), [Entry("rdx"), Entry("rcx")]
+    calls = [
+        event for event in function_events(image, function) if isinstance(event, Call)
+    ]
+    if not any(
+        call.slot == insert_child_slot
+        and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
+        for call in calls
     ):
         raise LocateError(
-            f"span helper at {address:#x} does not pass one DOM to both calls"
+            f"the text of `{name}` (function at {function:#x}) is not placed through "
+            f"the insert-child slot"
         )
-    if set_class_call.slot == append_text_call.slot:
+    if not any(
+        (call.slot == set_text_slot and call.arguments["rdi"] == dom)
+        or (
+            dom in (call.arguments["rdi"], call.arguments["rsi"])
+            and call.target is not None
+            and calls_slot(image, call.target, set_text_slot, hops=1)
+        )
+        for call in calls
+    ):
         raise LocateError(
-            f"span helper at {address:#x} calls one function for class and text"
+            f"the text of `{name}` (function at {function:#x}) is not set through the "
+            f"set-text slot"
         )
-    # The hook reaches this helper with a DOM, not the document around it, so the helper may
-    # only touch the document through its DOM.
-    document = [use.offset for use in accesses if use.param == "rdi"]
-    if outside := [offset for offset in document if offset < dom.offset]:
+
+
+def analyse_keyed_span(
+    image: Image, function: int, insert_child_slot: int
+) -> KeyedSpan:
+    """Reads what `keyed_span(made, state, dom, parent, key, cursor)` at `function` does.
+
+    It must place a node under its parent with insert_child, report that node's id in the
+    first two words of `made` and whether it is fresh in the byte after, advance the cursor
+    and reach into its state only by key. Before it looks a node up it compares the node's
+    index with the length of the DOM's slab, which gives that field's offset."""
+    made, state, dom, parent, key, cursor = (
+        Entry("rdi"),
+        Entry("rsi"),
+        Entry("rdx"),
+        [Entry("rcx"), Entry("r8")],
+        Entry("r9"),
+        Slot(0x10),
+    )
+    events = function_events(image, function)
+    inserts = [
+        call
+        for call in slot_calls(events)
+        if call.slot == insert_child_slot
+        and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
+    ]
+    if len(inserts) != 1:
         raise LocateError(
-            f"span helper at {address:#x} uses its document at {outside[0]:#x}, "
-            f"before the DOM at {dom.offset:#x}"
+            f"keyed-span function at {function:#x} places a node under its parent "
+            f"{len(inserts)} times, want 1"
         )
-    # The hook builds the span argument itself, filling in only the text.
-    text = append_text_call.arguments["rcx"].offset
-    length = append_text_call.arguments["r8"].offset
-    span = {use.offset for use in accesses if use.param == "rcx"}
-    if span != {text, length}:
+    node = [inserts[0].arguments[name] for name in ("rcx", "r8")]
+    accesses = [event for event in events if isinstance(event, Access)]
+    reported = {
+        (event.memory.offset, event.size): event.value
+        for event in accesses
+        if event.memory.base == made and event.written
+    }
+    if (
+        None in node
+        or [reported.get((0, 4)), reported.get((4, 4))] != node
+        or reported.keys() != {(0, 4), (4, 4), (8, 1)}
+        or any(event.memory.base == made and not event.written for event in accesses)
+    ):
         raise LocateError(
-            f"span helper at {address:#x} reads span fields {sorted(span)}, "
-            f"want only the text at {text:#x} and {length:#x}"
+            f"keyed-span function at {function:#x} does not report the node it places "
+            f"as (generation, index, fresh)"
         )
-    for call in (set_class_call, append_text_call):
-        if call.target is None or not image.is_code(call.target):
-            raise LocateError(f"GOT slot {call.slot:#x} does not hold a function")
-    return SpanHelper(
-        address=address,
-        set_class_slot=set_class_call.slot,
-        append_text_slot=append_text_call.slot,
-        dom_in_document=dom.offset,
-        text_pointer=text,
-        text_length=length,
+    if not any(
+        event.written and event.memory == Memory(cursor, 0) and event.size == 8
+        for event in accesses
+    ):
+        raise LocateError(
+            f"keyed-span function at {function:#x} does not advance its cursor"
+        )
+    used = [event for event in accesses if event.memory.base == state]
+    if not used or any(event.memory.index not in (None, key) for event in used):
+        raise LocateError(
+            f"keyed-span function at {function:#x} does not keep its state by key"
+        )
+    indices = (node[1], parent[1])
+    lengths = {
+        length.source.offset
+        for event in events
+        if isinstance(event, Compare)
+        for length, index in (
+            (event.left, event.right),
+            (event.right, event.left),
+        )
+        if index in indices
+        and isinstance(length, Load)
+        and length.source.base == dom
+        and length.source.index is None
+    }
+    if len(lengths) != 1:
+        raise LocateError(
+            f"keyed-span function at {function:#x} checks node indices against "
+            f"{len(lengths)} DOM fields, want 1"
+        )
+    (slab_length,) = lengths
+    return KeyedSpan(
+        state_size=max(event.memory.offset + event.size for event in used),
+        slab_length=slab_length,
     )
 
 
-def locate(image: Image) -> SpanHelper:
+def locate(image: Image) -> Layout:
     literals = {name: image.find_literals(name.encode()) for name in MESSAGE_CLASSES}
     sites = image.rip_leas(
         {address for addresses in literals.values() for address in addresses}
     )
     uses = {
         name: [
-            call
+            (site, call)
             for address in addresses
             for site in sites.get(address, [])
-            if (call := follow_class_literal(image, site, name))
+            if (call := class_use(image, site, address, name))
         ]
         for name, addresses in literals.items()
     }
-
-    # Views set a message class themselves or leave it to the span helper, so the helper is
-    # found from set_class's callers, not from the classes it is given.
-    slots = {call.slot for calls in uses.values() for call in calls if call.slot}
-    if len(slots) != 1:
+    for name, found in uses.items():
+        if not found:
+            raise LocateError(f"no Git block element gets class `{name}` any more")
+    slots = {call.slot for found in uses.values() for _, call in found}
+    if len(slots) != 1 or None in slots:
         raise LocateError(
-            f"Git block classes are set through {len(slots)} GOT slots, want 1"
+            f"Git block classes are set through {len(slots)} functions, want 1 GOT slot"
         )
     (set_class_slot,) = slots
-    helpers = [
-        helper
-        for entry in sorted(image.slot_callers(set_class_slot))
-        if (helper := analyse_span_helper(image, entry, set_class_slot))
-    ]
-    if len(helpers) != 1:
-        raise LocateError(f"found {len(helpers)} span helpers, want 1")
-    (helper,) = helpers
-
     set_class = image.slot_target(set_class_slot)
-    for name, calls in uses.items():
-        if not any(call.target in (set_class, helper.address) for call in calls):
-            raise LocateError(f"no Git block element gets class `{name}` any more")
-    return helper
+    if set_class is None or not image.is_code(set_class):
+        raise LocateError(f"GOT slot {set_class_slot:#x} does not hold a function")
+
+    keyed_texts = {
+        name: {text_call(image, site, name).target for site, _ in found}
+        for name, found in uses.items()
+    }
+    if len(keyed_texts[SPAN_CLASS]) != 1:
+        raise LocateError(
+            f"`{SPAN_CLASS}` elements get their text from "
+            f"{len(keyed_texts[SPAN_CLASS])} functions, want 1"
+        )
+    (keyed_text,) = keyed_texts[SPAN_CLASS]
+    text = analyse_keyed_text(image, keyed_text)
+    node = analyse_text_node(image, text.text_node)
+    for name, functions in keyed_texts.items():
+        for function in sorted(functions):
+            check_text_path(
+                image, function, name, text.insert_child_slot, node.set_text_slot
+            )
+
+    keyed_spans = {element_maker(image, site, call) for site, call in uses[SPAN_CLASS]}
+    if len(keyed_spans) != 1:
+        raise LocateError(
+            f"`{SPAN_CLASS}` elements are made by {len(keyed_spans)} functions, want 1"
+        )
+    (keyed_span,) = keyed_spans
+    span = analyse_keyed_span(image, keyed_span, text.insert_child_slot)
+    return Layout(
+        set_class_slot=set_class_slot,
+        set_text_slot=node.set_text_slot,
+        insert_child_slot=text.insert_child_slot,
+        discard_child=text.discard_child,
+        text_node=text.text_node,
+        keyed_span=keyed_span,
+        keyed_state_size=span.state_size,
+        slab_length=span.slab_length,
+        string_pointer=node.string_pointer,
+        string_length=node.string_length,
+    )
 
 
-def header(image: Image, helper: SpanHelper) -> str:
+def header(image: Image, layout: Layout) -> str:
     constants = (
         (
             "set_class_slot",
-            helper.set_class_slot,
+            layout.set_class_slot,
             "GOT slot Tern calls `set_class` through.",
         ),
-        ("set_class", image.slot_target(helper.set_class_slot), "`set_class` itself."),
+        ("set_class", image.slot_target(layout.set_class_slot), "`set_class` itself."),
         (
-            "append_text_slot",
-            helper.append_text_slot,
-            "GOT slot Tern calls `append_text` through.",
+            "set_text_slot",
+            layout.set_text_slot,
+            "GOT slot Tern calls `set_text` through.",
+        ),
+        ("set_text", image.slot_target(layout.set_text_slot), "`set_text` itself."),
+        (
+            "insert_child_slot",
+            layout.insert_child_slot,
+            "GOT slot Tern calls `insert_child` through.",
         ),
         (
-            "append_text",
-            image.slot_target(helper.append_text_slot),
-            "`append_text` itself.",
-        ),
-        ("append_span", helper.address, "The Git block's `append_span` helper."),
-        (
-            "dom_in_document",
-            helper.dom_in_document,
-            "Offset of a view's DOM in its document.",
+            "insert_child",
+            image.slot_target(layout.insert_child_slot),
+            "`insert_child` itself.",
         ),
         (
-            "span_text_pointer",
-            helper.text_pointer,
-            "Offset of the text pointer in a span.",
+            "discard_child",
+            layout.discard_child,
+            "Removes the child a keyed slot held before.",
         ),
         (
-            "span_text_length",
-            helper.text_length,
-            "Offset of the text length in a span.",
+            "text_node",
+            layout.text_node,
+            "Sets a `String` on a text node, making the node when given none.",
+        ),
+        (
+            "keyed_span",
+            layout.keyed_span,
+            "Makes the span of a keyed slot under a parent.",
+        ),
+        (
+            "keyed_state_size",
+            layout.keyed_state_size,
+            "Bytes of keyed state `keyed_span` uses for key 0.",
+        ),
+        (
+            "slab_length",
+            layout.slab_length,
+            "Offset in a DOM of the number of nodes its slab holds.",
+        ),
+        (
+            "string_pointer",
+            layout.string_pointer,
+            "Offset of the text pointer in a `String`.",
+        ),
+        (
+            "string_length",
+            layout.string_length,
+            "Offset of the text length in a `String`.",
         ),
     )
     body = "".join(

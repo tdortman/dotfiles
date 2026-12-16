@@ -8,6 +8,7 @@
   glib,
   glib-networking,
   gsettings-desktop-schemas,
+  imagemagick,
   jq,
   kdotool,
   libGL,
@@ -32,13 +33,23 @@
   zenity,
 }:
 
+let
+  # What each patch adds, as a check that Tern passes with the patch and fails
+  # without it.
+  checks = {
+    delete-key = ./delete-key/check.sh;
+    files-watch = ./files-watch/check.sh;
+    inline-code = ./inline-code/check.sh;
+    marker-refresh = ./marker-refresh/check.sh;
+  };
+in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "0.9.53";
+  version = "0.9.58";
 
   src = requireFile {
     url = "https://build.stencil.so/tern";
-    hash = "sha256-iLKeXxsBcy1SotTjKrf4/fREqhFShepuzXWLNtCo1vM=";
+    hash = "sha256-r/Qvk9S3+UAptAaJpCd564NULP4JdVgm1J28f13EGTQ=";
     name = "Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
   };
 
@@ -104,40 +115,55 @@ stdenv.mkDerivation (finalAttrs: {
       die "found $n login PATH literals, want 1\n" unless $n == 1;
     ' $out/lib/tern/tern
 
-    # Tern takes an image's stored print density (PNG pHYs, JFIF, BMP, TIFF) as
-    # its device pixel ratio, so a 300 dpi figure draws at 1/300 of its size.
-    # patch.py makes Tern draw one image pixel per CSS pixel as browsers do; it
-    # finds the branch to change by what the code around it does and fails the
-    # build when a release changes that.
-    python3 ${./image-density/patch.py} $out/lib/tern/tern
+    # The sandbox has no GPU, so the headless Tern draws with Mesa on the CPU.
+    export LIBGL_ALWAYS_SOFTWARE=1 \
+      __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+
+    # A patch is obsolete once Tern passes its check before the patch is applied:
+    # the release does by itself what the patch adds. Fail then, naming the patch
+    # to remove.
+    mkdir -p $TMPDIR/unpatched-home
+    ${lib.concatStrings (
+      lib.mapAttrsToList (name: check: ''
+        if HOME=$TMPDIR/unpatched-home bash ${check} $out/bin/tern >/dev/null 2>&1; then
+          echo "tern-${name}: Tern $version passes ${name}/check.sh unpatched, so the patch is obsolete. Remove it" >&2
+          exit 1
+        fi
+      '') checks
+    )}
 
     # Delete in the Files pane moves the selection to the Trash as Ctrl+Backspace
-    # does; Tern ignores the key. patch.py points Delete's case of the pane's key
-    # handler at the call that trashes, finds it by what the code does and fails
-    # the build when a release changes that; the install check presses Delete.
+    # does; Tern leaves the key to the rest of the window. patch.py points Delete's
+    # cases, where Tern decides whether the pane takes a key and in the pane's key
+    # handler, at the answer yes and at the call that trashes. It finds them by what
+    # the code does and fails the build when a release changes that; the install
+    # check presses Delete.
     python3 ${./delete-key/patch.py} $out/lib/tern/tern
 
     # Place the Markdown view's Git change markers again when it scrolls; Tern
     # places them for the paragraphs in view and leaves those scrolled into
     # view without any. locate.py finds the code the hook replaces by what it
-    # does and fails the build when a release changes that.
+    # does and fails the build when a release changes that; the install check
+    # unfolds a section above changed paragraphs, which moves them after the
+    # markers were placed.
     python3 ${./marker-refresh/locate.py} $out/lib/tern/tern --output marker_layout.hpp
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
       -o $out/lib/tern/libtern-marker-refresh.so ${./marker-refresh/marker_refresh.cpp}
 
     # Draw `code` spans in Git commit messages as inline code chips. locate.py
     # derives the hook's addresses from this executable and fails the build when
-    # a release changes the code they come from.
+    # a release changes the code they come from; the install check looks for the
+    # chips in a commit's message.
     python3 ${./inline-code/locate.py} $out/lib/tern/tern --output layout.hpp
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
       -o $out/lib/tern/libtern-inline-code.so ${./inline-code/inline_code.cpp}
 
-    # Read Git status for the Files pane again when a file is written in place,
-    # when something changes in a folder the tree has not opened, and after a
-    # commit: Tern only hears of entries appearing, going and moving in the
-    # folders it lists. The library stands in front of libc's inotify_add_watch,
-    # read and close and takes no addresses from this executable; the install
-    # check fails the build when a release changes what it relies on.
+    # Read Git status for the Files pane again when something changes in a folder
+    # the tree has not opened, and after a commit: Tern only hears of changes to
+    # the entries of the folders it lists. The library stands in front of libc's
+    # inotify_add_watch, read and close and takes no addresses from this
+    # executable; the install check fails the build when a release changes what
+    # it relies on.
     $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra \
       -o $out/lib/tern/libtern-files-watch.so ${./files-watch/files_watch.cpp}
 
@@ -201,17 +227,15 @@ stdenv.mkDerivation (finalAttrs: {
 
   nativeInstallCheckInputs = [
     gitMinimal
+    imagemagick
     jq
   ];
 
-  # The sandbox has no GPU, so the headless Tern draws with Mesa on the CPU.
   installCheckPhase = ''
     runHook preInstallCheck
 
-    export HOME=$TMPDIR/home LIBGL_ALWAYS_SOFTWARE=1 \
-      __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
-    bash ${./files-watch/check.sh} $out/bin/tern
-    bash ${./delete-key/check.sh} $out/bin/tern
+    export HOME=$TMPDIR/home
+    ${lib.concatStrings (lib.mapAttrsToList (_: check: "bash ${check} $out/bin/tern\n") checks)}
 
     runHook postInstallCheck
   '';

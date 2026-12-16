@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Checks in a headless Tern that the Files pane's Git marks follow the changes its own
-# watches do not report: a file written in place, a change in a folder the tree has not
-# opened, and a commit.
+# watches do not report: a change in a folder the tree has not opened, and a commit.
 #
 # Usage: check.sh TERN
 set -euo pipefail
@@ -59,11 +58,8 @@ expect() {
 
 expect "the first listing" '^dir\[\] top\.txt\[\]$'
 
-echo more >>top.txt
-expect "writing a listed file in place" '^dir\[\] top\.txt.*\[s-mod\]$'
-
 echo more >>dir/sub/deep.txt
-expect "writing a file in a folder the tree has not opened" '^dir\[s-mod\] top\.txt.*\[s-mod\]$'
+expect "writing a file in a folder the tree has not opened" '^dir\[s-mod\] top\.txt\[\]$'
 
 commit --all --message=second
 expect "a commit" '^dir\[\] top\.txt\[\]$'

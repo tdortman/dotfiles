@@ -17,9 +17,11 @@ per-frame update, found by what the code around it does:
   editor, all through one function and all in the document it was given. That is the
   function placing the Git change markers.
 
-The header carries the test as Tern ships it, its replacement, and the instructions that
-load the placement's arguments, which the hook runs itself to get the editor and the
-document. Any mismatch fails the build instead of hooking code that changed.
+The hook gives that function's node-measuring function a box to write into, sized by how
+far that function, and the functions it passes the box on to, reach into it. The header
+carries the test as Tern ships it, its replacement, and the instructions that load the
+placement's arguments, which the hook runs itself to get the editor and the document. Any
+mismatch fails the build instead of hooking code that changed.
 """
 
 import mmap
@@ -28,7 +30,7 @@ import struct
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
-from itertools import pairwise
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Annotated
 
@@ -36,7 +38,9 @@ import typer
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs, CsInsn
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_INVALID
 
-PT_LOAD, PT_NOTE = 1, 4
+PT_LOAD, PT_DYNAMIC, PT_NOTE = 1, 2, 4
+DT_RELA, DT_RELASZ = 7, 8
+R_X86_64_RELATIVE = 8
 PF_X = 1
 ARGUMENT_REGISTERS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 CALLER_SAVED = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11")
@@ -67,6 +71,10 @@ ENTRY_AT = 2
 # The hook measures every node the placement does, each frame, into boxes on its stack.
 MOST_NODES = 4
 LARGEST_BOX = 256
+# How many calls deep a pointer is followed once it is passed on.
+MOST_FORWARDS = 4
+# Instructions that read their first operand without writing it.
+READS_FIRST = ("cmp", "test", "bt", "ucomiss", "ucomisd", "comiss", "comisd", "push", "call", "jmp")
 
 
 class LocateError(Exception):
@@ -110,15 +118,21 @@ class Image:
         self.data = data
         (phoff,) = struct.unpack_from("<Q", data, 0x20)
         phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
-        # File offset, size and address of each executable segment.
+        # File offset, size and address of each segment, and of the executable ones.
+        self.segments: list[tuple[int, int, int]] = []
         self.code: list[tuple[int, int, int]] = []
+        self.dynamic = (0, 0)
         self.build_id = ""
         for index in range(phnum):
             kind, flags, offset, vaddr, _, filesz, _, _ = struct.unpack_from(
                 "<IIQQQQQQ", data, phoff + index * phentsize
             )
-            if kind == PT_LOAD and flags & PF_X:
-                self.code.append((offset, filesz, vaddr))
+            if kind == PT_LOAD:
+                self.segments.append((offset, filesz, vaddr))
+                if flags & PF_X:
+                    self.code.append((offset, filesz, vaddr))
+            elif kind == PT_DYNAMIC:
+                self.dynamic = (offset, filesz)
             elif kind == PT_NOTE:
                 self.build_id = self.build_id or self._build_id(offset, filesz)
         self.disassembler = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -135,11 +149,27 @@ class Image:
             offset = desc + (descsz + 3) // 4 * 4
         return ""
 
-    def file_offset(self, vaddr: int) -> int:
-        for offset, size, start in self.code:
+    def file_offset(self, vaddr: int, code_only: bool = True) -> int:
+        for offset, size, start in self.code if code_only else self.segments:
             if start <= vaddr < start + size:
                 return offset + vaddr - start
-        raise LocateError(f"{vaddr:#x} is outside the code")
+        raise LocateError(f"{vaddr:#x} is outside the {'code' if code_only else 'image'}")
+
+    @cached_property
+    def relocated(self) -> dict[int, int]:
+        """The address the loader stores in each word that holds a fixed address of the
+        executable, by the word's address: where a call through a GOT slot goes."""
+        start, size = self.dynamic
+        tags: dict[int, int] = {}
+        for tag, value in struct.iter_unpack("<qQ", self.data[start : start + size]):
+            tags.setdefault(tag, value)
+        if DT_RELA not in tags or DT_RELASZ not in tags:
+            return {}
+        table = self.file_offset(tags[DT_RELA], code_only=False)
+        entries = struct.iter_unpack("<QQq", self.data[table : table + tags[DT_RELASZ]])
+        return {
+            slot: target for slot, info, target in entries if info & 0xFFFFFFFF == R_X86_64_RELATIVE
+        }
 
     def instructions(self, vaddr: int, limit: int) -> Iterator[CsInsn]:
         offset = self.file_offset(vaddr)
@@ -283,8 +313,8 @@ def placement_call(image: Image, check: Check) -> tuple[bytes, int] | None:
 
 def measured_nodes(image: Image, entry: int) -> tuple[int, tuple[int, ...], int] | None:
     """The function `entry(editor, document, ..)` measures nodes through, the offsets in the
-    editor of those nodes' ids, and room enough for the box it writes; None unless `entry`
-    measures two or more nodes that way.
+    editor of those nodes' ids, and the bytes of box that function accesses; None unless
+    `entry` measures two or more nodes that way.
 
     A node id is a pair of 32-bit words, and Tern's `node_rect(box, document, id.0, id.1)`
     takes them in edx and ecx and writes the box into the caller's frame. Follows the
@@ -298,7 +328,6 @@ def measured_nodes(image: Image, entry: int) -> tuple[int, tuple[int, ...], int]
     frame: dict[tuple[str, int], object] = {}
     callees: set[int] = set()
     nodes: list[int] = []
-    boxes: set[tuple[str, int]] = set()
 
     for insn in image.instructions(entry, 400):
         if insn.mnemonic == "ret":
@@ -317,7 +346,6 @@ def measured_nodes(image: Image, entry: int) -> tuple[int, tuple[int, ...], int]
             ):
                 callees.add(operands[0].imm)
                 nodes.append(first)
-                boxes.add(box)
             for name in CALLER_SAVED:
                 registers.pop(name, None)
             continue
@@ -370,15 +398,173 @@ def measured_nodes(image: Image, entry: int) -> tuple[int, tuple[int, ...], int]
 
     if len(callees) != 1 or not 2 <= len(set(nodes)) <= MOST_NODES:
         return None
-    # The boxes are separate objects in one frame, so none is larger than the distance to
-    # the next.
-    slots = sorted(disp for _, disp in boxes)
-    if len({base for base, _ in boxes}) != 1 or len(slots) < 2:
-        raise LocateError(f"cannot tell how large a box the function at {entry:#x} measures into")
-    box_size = min(upper - lower for lower, upper in pairwise(slots))
-    if box_size > LARGEST_BOX:
-        raise LocateError(f"the function at {entry:#x} measures into boxes of {box_size} bytes")
-    return callees.pop(), tuple(dict.fromkeys(nodes)), box_size
+    (node_rect,) = callees
+    box_size = accessed_bytes(image, node_rect, "rdi")
+    if not 0 < box_size <= LARGEST_BOX:
+        raise LocateError(f"the function at {node_rect:#x} measures into a box of {box_size} bytes")
+    return node_rect, tuple(dict.fromkeys(nodes)), box_size
+
+
+def call_target(image: Image, insn: CsInsn) -> int | None:
+    """The function a call reaches, directly or through a GOT slot of the executable."""
+    operand = insn.operands[0]
+    if operand.type == X86_OP_IMM:
+        return operand.imm
+    if operand.type == X86_OP_MEM and register(insn, operand.mem.base) == "rip":
+        return image.relocated.get(insn.address + insn.size + operand.mem.disp)
+    return None
+
+
+def successors(insn: CsInsn) -> list[int]:
+    """Where control goes after `insn`, within the function it is part of."""
+    following = insn.address + insn.size
+    if insn.mnemonic in ("ret", "ud2", "int3", "hlt"):
+        return []
+    if not insn.mnemonic.startswith("j"):
+        return [following]
+    if insn.operands[0].type != X86_OP_IMM:
+        raise LocateError(f"cannot follow the jump at {insn.address:#x}")
+    target = insn.operands[0].imm
+    return [target] if insn.mnemonic == "jmp" else [following, target]
+
+
+type Held = frozenset[tuple[str | tuple[str, int], int]]
+
+
+def frame_slot(insn: CsInsn, operand) -> tuple[str, int] | None:
+    """Base register and displacement of a `[rbp + disp]` or `[rsp + disp]` operand."""
+    field = field_of(insn, operand)
+    return field if field and field[0] in ("rbp", "rsp") else None
+
+
+def advance(insn: CsInsn, held: Held) -> Held:
+    """Where the pointer is after `insn`, given where it was before.
+
+    `held` has a (holder, offset) pair for each register or frame slot that may hold the
+    pointer plus `offset`. A frame slot is a (base, displacement) pair.
+    """
+    operands = insn.operands
+    written = touched(insn)[1]
+    if insn.mnemonic == "call":
+        written = set(CALLER_SAVED)
+
+    def place(operand) -> str | tuple[str, int] | None:
+        if operand.type == X86_OP_REG:
+            return register(insn, operand.reg)
+        return frame_slot(insn, operand)
+
+    def offsets(holder) -> set[int]:
+        return {offset for kept, offset in held if kept == holder}
+
+    gained: set[tuple[str | tuple[str, int], int]] = set()
+    destination = place(operands[0]) if operands else None
+    if insn.mnemonic == "call":
+        gained = {("rax", offset) for offset in offsets("rdi")}
+    elif insn.mnemonic == "lea" and destination and (field := field_of(insn, operands[1])):
+        gained = {(destination, offset + field[1]) for offset in offsets(field[0])}
+    elif insn.mnemonic in ("add", "sub") and operands[1].type == X86_OP_IMM and destination:
+        sign = 1 if insn.mnemonic == "add" else -1
+        gained = {(destination, offset + sign * operands[1].imm) for offset in offsets(destination)}
+    elif (
+        (insn.mnemonic == "mov" or insn.mnemonic.startswith("cmov"))
+        and destination
+        and operands[0].size == 8
+    ):
+        gained = {(destination, offset) for offset in offsets(place(operands[1]))}
+        if insn.mnemonic != "mov":
+            # The move may not happen, leaving the old value.
+            written = written - {destination}
+
+    slot = None
+    if operands and operands[0].type == X86_OP_MEM and insn.mnemonic not in READS_FIRST:
+        slot = field_of(insn, operands[0])
+    kept = {
+        (holder, offset)
+        for holder, offset in held
+        if (holder not in written if isinstance(holder, str) else holder[0] not in written)
+        and not (
+            slot
+            and isinstance(holder, tuple)
+            and slot[0] == holder[0]
+            and slot[1] < holder[1] + 8
+            and holder[1] < slot[1] + operands[0].size
+        )
+    }
+    return frozenset(kept | gained)
+
+
+@cache
+def accessed_bytes(image: Image, entry: int, pointer: str, forwards: int = MOST_FORWARDS) -> int:
+    """How far past the address in register `pointer` at `entry` the function there reads
+    or writes, counting what the functions it passes the pointer on to access.
+
+    Follows the pointer through the registers and frame slots it is copied to, along every
+    path the function's code takes. Raises LocateError when the pointer goes somewhere
+    this cannot follow.
+    """
+    code: dict[int, CsInsn] = {}
+    next_of: dict[int, list[int]] = {}
+    pending = [entry]
+    while pending:
+        for insn in image.instructions(pending.pop(), 1000):
+            if insn.address in code:
+                break
+            following = insn.address + insn.size
+            code[insn.address] = insn
+            next_of[insn.address] = successors(insn)
+            pending += [target for target in next_of[insn.address] if target != following]
+            if following not in next_of[insn.address]:
+                break
+        else:
+            raise LocateError(f"cannot follow the code at {entry:#x}")
+
+    held_at: dict[int, Held] = {entry: frozenset({(pointer, 0)})}
+    queue = [entry]
+    while queue:
+        address = queue.pop()
+        after = advance(code[address], held_at[address])
+        for following in next_of[address]:
+            merged = held_at.get(following, frozenset()) | after
+            if held_at.get(following) != merged:
+                held_at[following] = merged
+                queue.append(following)
+
+    reach = 0
+    for address, insn in code.items():
+        held = held_at.get(address, frozenset())
+        if insn.mnemonic == "call":
+            for argument in ARGUMENT_REGISTERS:
+                for holder, offset in held:
+                    if holder != argument:
+                        continue
+                    callee = call_target(image, insn)
+                    if callee is None or not forwards:
+                        raise LocateError(f"the call at {address:#x} gets the pointer")
+                    reach = max(
+                        reach, offset + accessed_bytes(image, callee, argument, forwards - 1)
+                    )
+            continue
+        for operand in insn.operands:
+            if operand.type != X86_OP_MEM:
+                continue
+            for holder, offset in held:
+                if holder != register(insn, operand.mem.base):
+                    continue
+                if operand.mem.index != X86_REG_INVALID or insn.mnemonic.startswith("rep"):
+                    raise LocateError(f"cannot tell how far the access at {address:#x} reaches")
+                if insn.mnemonic != "lea":
+                    reach = max(reach, offset + operand.mem.disp + operand.size)
+        operands = insn.operands
+        if (
+            len(operands) == 2
+            and operands[0].type == X86_OP_MEM
+            and operands[1].type == X86_OP_REG
+            and insn.mnemonic not in READS_FIRST
+            and not frame_slot(insn, operands[0])
+            and any(holder == register(insn, operands[1].reg) for holder, _ in held)
+        ):
+            raise LocateError(f"the pointer is stored at {address:#x}")
+    return reach
 
 
 def overwrites_rax(image: Image, vaddr: int, budget: int = 48) -> bool:
