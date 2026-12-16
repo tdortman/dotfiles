@@ -16,6 +16,21 @@ in
 
   config = lib.mkIf cfg.enable {
     environment = {
+      # On s2idle machines PowerDevil arms the kernel's wakeup event check
+      # (/sys/power/wakeup_count) before hibernating as it does before suspending.
+      # Writing the image takes long enough for a touchpad, keyboard or lid event
+      # to arrive, and the kernel then rolls the hibernation back (KDE bug 510992).
+      # Writing a count that the kernel's 16-bit counter never reaches disarms the
+      # check; the kernel refuses the write itself.
+      etc."systemd/system-sleep/disarm-wakeup-count".source =
+        pkgs.writeShellScript "disarm-wakeup-count" ''
+          case "$1/$2" in
+            pre/hibernate | pre/hybrid-sleep)
+              echo 4294967295 2>/dev/null >/sys/power/wakeup_count || true
+              ;;
+          esac
+        '';
+
       plasma6.excludePackages = with pkgs.kdePackages; [
         plasma-browser-integration
       ];
