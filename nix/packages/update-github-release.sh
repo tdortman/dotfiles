@@ -1,5 +1,5 @@
 #!/usr/bin/env nix-shell
-#!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix
+#!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix util-linux
 
 # Usage: update-github-release.sh [--tag <regex>] <name> <owner/repo> <attr>=<output>...
 #
@@ -97,8 +97,9 @@ echo "Updating $package: $old_version -> $new_version"
 # A half-updated package pairs the new version with stale hashes, so any failure
 # puts the file back.
 backup=$(mktemp)
+log=$(mktemp)
 cp "$path" "$backup"
-trap 'cp "$backup" "$path"; rm -f "$backup"' EXIT
+trap 'cp "$backup" "$path"; rm -f "$backup" "$log"' EXIT
 
 set_attr version "$new_version"
 
@@ -110,11 +111,12 @@ for spec in "$@"; do
 
   set_attr "$attr" "$fake_hash" "${seen[$attr]}"
   # The build is expected to fail on the fake hash; only the hash it reports
-  # decides success.
-  log=$(nix build --no-link "$target.$output" 2>&1 || true)
-  hash=$(sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' <<<"$log" | head -n1)
+  # decides success. nix draws its progress bar only on a terminal, so the
+  # build runs in script(1)'s pty, which shows it live and records it in $log.
+  SHELL=$BASH script --quiet --flush --command "$(printf '%q ' nix build --no-link "$target.$output")" "$log" || true
+  hash=$(sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' "$log" | tr '\r' '\n' |
+    sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' | head -n1)
   if [[ -z "$hash" ]]; then
-    echo "$log" >&2
     echo "error: cannot determine $attr from $target.$output" >&2
     exit 1
   fi
@@ -123,4 +125,4 @@ for spec in "$@"; do
 done
 
 trap - EXIT
-rm -f "$backup"
+rm -f "$backup" "$log"
