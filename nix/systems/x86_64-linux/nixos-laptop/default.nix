@@ -248,6 +248,7 @@
       custom.danbooru-rs
       custom.fluxer
       custom.lathe
+      custom.rea
       custom.shiru
       custom.tern
       ghostty
