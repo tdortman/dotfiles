@@ -246,6 +246,30 @@
       dbus.implementation = "broker";
 
       kmscon = {
+        # The terminal palette of the dark-celestial-0937 theme that Tern and omp use
+        # (`terminal.ansi` in the omp theme). bootvine draws with these slots too.
+        config = {
+          palette = "custom";
+          palette-background = "11,12,15";
+          palette-black = "46,48,62";
+          palette-blue = "38,187,217";
+          palette-cyan = "89,225,227";
+          palette-dark-grey = "108,111,147";
+          palette-foreground = "213,216,218";
+          palette-green = "41,211,152";
+          palette-light-blue = "63,196,222";
+          palette-light-cyan = "107,228,230";
+          palette-light-green = "63,218,164";
+          palette-light-grey = "213,216,218";
+          palette-light-magenta = "240,117,181";
+          palette-light-red = "236,106,136";
+          palette-light-yellow = "251,195,167";
+          palette-magenta = "238,100,172";
+          palette-red = "233,86,120";
+          palette-white = "255,255,255";
+          palette-yellow = "250,183,149";
+        };
+
         enable = true;
         useXkbConfig = true;
       };
@@ -262,43 +286,27 @@
 
     services.bootvine = {
       enable = true;
+      # kmscon 10.1.3 still reads only kmscon.conf from --configdir, but bootvine assumes
+      # the TOML config for anything newer than 10.1.2 and its kmscon would lose the palette.
+      kmscon.configFormat = "conf";
 
-      settings = {
-        colors = {
-          header = {
-            generation-background = "waiting";
-            kernel-background = "accent";
-            total-time = "muted";
-          };
-
-          password.frame = "info";
-          stages.current = "emphasis";
-
-          timeline = {
-            milestone = "done";
-            queued-bar = "dim";
-          };
-
-          tree.current-stage = "running";
+      # Slots of the kmscon palette above.
+      settings.colors = {
+        header = {
+          generation-background = 4; # blue
+          kernel-background = 6; # cyan
+          total-time = 8; # dark grey
         };
 
-        palette.info = "base0F";
-      };
+        password.frame = 1; # pink, the theme's primary
+        stages.current = 7; # text
 
-      # The dark-celestial-0937 palette that Tern and omp use, as base16 slots.
-      theme = {
-        base00 = "#0b0c0f"; # base
-        base02 = "#2e303e"; # surface
-        base03 = "#5c5e60"; # dim gray
-        base04 = "#707275"; # gray
-        base05 = "#d5d8da"; # text
-        base08 = "#f43e5c"; # red
-        base09 = "#fab795"; # peach
-        base0B = "#27d797"; # green
-        base0C = "#25b0bc"; # cyan
-        base0D = "#26bbd9"; # blue
-        base0E = "#b877db"; # purple
-        base0F = "#e95378"; # primary
+        timeline = {
+          milestone = 2; # green
+          queued-bar = 8; # dark grey
+        };
+
+        tree.current-stage = 3; # peach
       };
     };
 

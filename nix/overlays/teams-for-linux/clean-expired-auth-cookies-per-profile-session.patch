@@ -8,11 +8,11 @@
 +          mainAppWindow.setTitleOverride,
 +          mainAppWindow.cleanExpiredAuthCookies
          );
-         profileViewManager.initialize();
-         const {
+         // A link the app was launched with belongs to the active profile:
+         // hand it over as that view's first load (before initialize creates
 --- a/app/mainAppWindow/index.js
 +++ b/app/mainAppWindow/index.js
-@@ -883,6 +883,7 @@
+@@ -1009,6 +1009,7 @@
  };
  
  exports.bindDisplayMediaHandler = bindDisplayMediaHandler;
@@ -22,7 +22,7 @@
  exports.setTitleOverride = setTitleOverride;
 --- a/app/mainAppWindow/profileViewManager.js
 +++ b/app/mainAppWindow/profileViewManager.js
-@@ -94,6 +94,7 @@
+@@ -97,6 +97,7 @@
    #bindWindowOpenHandler;
    #onViewDidFinishLoad;
    #setTitleOverride;
@@ -30,7 +30,7 @@
    #views = new Map();
    // Phase 2 foundation: webContents → profile attribution for main-process
    // IPC handlers (tray/badge/notification aggregation consumes this next).
-@@ -149,6 +150,10 @@
+@@ -156,6 +157,10 @@
     *   Sets the window title from the active profile view's page title, or
     *   hands it back to the root window (Profile 0) with null. Electron only
     *   mirrors the root webContents' title onto the window (#3068).
@@ -41,25 +41,23 @@
     */
    constructor(
      window,
-@@ -157,7 +162,8 @@
-     bindDisplayMediaHandler,
+@@ -165,6 +170,7 @@
      bindWindowOpenHandler = () => {},
      onViewDidFinishLoad = () => {},
--    setTitleOverride = () => {}
-+    setTitleOverride = () => {},
-+    cleanExpiredAuthCookies = () => {}
+     setTitleOverride = () => {},
++    cleanExpiredAuthCookies = () => {},
+     createConnectionManager = () => new ConnectionManager()
    ) {
      this.#window = window;
-     this.#profilesManager = profilesManager;
-@@ -166,6 +172,7 @@
+@@ -174,6 +180,7 @@
      this.#bindWindowOpenHandler = bindWindowOpenHandler;
      this.#onViewDidFinishLoad = onViewDidFinishLoad;
      this.#setTitleOverride = setTitleOverride;
 +    this.#cleanExpiredAuthCookies = cleanExpiredAuthCookies;
+     this.#createConnectionManager = createConnectionManager;
      this.#registry = new SenderProfileMap(profilesManager);
    }
- 
-@@ -556,6 +563,9 @@
+@@ -567,6 +574,9 @@
      // the account signs in again after each restart (#3183).
      keepMsalEncryptionCookiePersistent(view.webContents.session, this.#config);
      blockUrlPreviews(view.webContents.session, this.#config);

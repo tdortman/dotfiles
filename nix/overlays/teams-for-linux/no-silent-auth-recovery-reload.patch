@@ -1,9 +1,9 @@
 --- a/app/mainAppWindow/index.js
 +++ b/app/mainAppWindow/index.js
-@@ -424,14 +424,6 @@
+@@ -365,14 +365,6 @@
+ // clear-and-reload on its own. Recovery from a UPR happens only through an
+ // explicit user action (the banner click, or the mid-call prompt).
  const OPT_IN_AUTH_FAILURE_PATTERNS = ['Uncaught Error: UPR:'];
- // Only trust auth failure signals from Teams/Microsoft origins
- const TRUSTED_AUTH_SOURCES = ['teams.cloud.microsoft', 'teams.microsoft.com', 'login.microsoftonline.com'];
 -// Loop guard for the automatic clear-and-reload. A cooldown rather than a
 -// single-shot flag: a long-running app can hit a second stale session hours
 -// after the first recovery (observed in the field: recovery at 10:55, the
@@ -14,14 +14,14 @@
 -const AUTH_RECOVERY_COOLDOWN_MS = 30 * 60 * 1000;
  // Worker UPRs are transient during active calls (#2428); suppress them only while
  // a call is in progress so startup recovery still works for stale-token loops (#2480).
- let callActive = false;
-@@ -503,35 +495,10 @@
+ // A registry rather than a flag: with profiles, one hang-up must not clear
+@@ -453,37 +445,12 @@
    // drives automatically — see the silent-reload guard below.
    recordAuthFailureSignal();
  
 -  if (Date.now() - lastAuthRecoveryAt < AUTH_RECOVERY_COOLDOWN_MS) return;
 -
--  if (callActive) {
+-  if (callRegistry.active) {
 -    handleMidCallAuthSignal(source);
 -    return;
 -  }
@@ -34,8 +34,12 @@
 -  if (!isReliableSignal) return;
 -
 -  scheduleAuthRecovery();
--}
--
++  // Outside a call, leave Teams' own "sign in again" banner up rather than
++  // silently clearing the session and reloading; clicking the banner still
++  // runs in-app recovery via the login-popup intercept.
++  if (callRegistry.active) handleMidCallAuthSignal(source);
+ }
+ 
 -function scheduleAuthRecovery() {
 -  lastAuthRecoveryAt = Date.now();
 -  console.info('[AUTH_RECOVERY] Auth failure detected, scheduling recovery');
@@ -48,10 +52,8 @@
 -      }),
 -    5000
 -  );
-+  // Outside a call, leave Teams' own "sign in again" banner up rather than
-+  // silently clearing the session and reloading; clicking the banner still
-+  // runs in-app recovery via the login-popup intercept.
-+  if (callActive) handleMidCallAuthSignal(source);
- }
- 
+-}
+-
  // ── Mid-call handling ──────────────────────────────────────────────────────
+ // Recovery reloads the page, which ends an active call. Auth can genuinely
+ // fail mid-call (the call media keeps flowing but chat stops updating), yet
