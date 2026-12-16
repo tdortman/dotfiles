@@ -12,17 +12,27 @@
   brotli,
   cairo,
   copyDesktopItems,
+  coreutils,
   cups,
   curl,
   dbus,
+  desktop-file-utils,
   expat,
   fontconfig,
+  gdk-pixbuf,
   glib,
+  glib-networking,
+  gobject-introspection,
   gst_all_1,
   gtk3,
+  harfbuzz,
+  kdePackages,
+  krb5,
+  libayatana-appindicator,
   libdrm,
   libgbm,
   libglvnd,
+  libnotify,
   libpulseaudio,
   libva,
   libx11,
@@ -42,12 +52,20 @@
   nspr,
   nss,
   pango,
+  pciutils,
   pipewire,
+  python3,
+  speechd,
+  systemd,
   systemdLibs,
   vulkan-loader,
   wayland,
+  wl-clipboard,
+  xclip,
   xdg-utils,
+  xsel,
   xz,
+  zenity,
   enableExperiments ? true,
   withSunbird ? false,
 }:
@@ -64,32 +82,50 @@ let
   patcher = fetchFromGitHub {
     owner = "Vendicated";
     repo = "DiscordPhoenixPatcher";
-    rev = "b7080705d8775d07058f5d2cfa529e3e73c7dfeb";
-    hash = "sha256-OeycVXgrul9N69uVumt6crQeRpjqWWF77ochQopeKxU=";
+    rev = "7c23b6f9089541c945c53e6f17e3625af518eba9";
+    hash = "sha256-IlxO/v4RGfov7Cc2/zUsQ+Yb9w9avz3hDEWGo4sZDtA=";
   };
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json
   # and handles the access gate itself.
   sunbird = {
-    version = "0.8.1";
-    discordHash = "sha256-DXwvix5nLvluDtKT46Urf/IEvJfuE2pXh/3+V73aVAI=";
-    discordVersion = "2.0.100825";
+    version = "0.8.4";
+    discordChannel = "stable";
+    discordHash = "sha256-UMvHljG9H0JvAbd1MzwMLVeapOVlwifYu7X+OMYShXc=";
+    discordVersion = "2.0.101321";
 
     loader = fetchurl {
       url = "https://github.com/sunbird-tools/sunbird/releases/download/v${sunbird.version}/libphoenix-linux-x86_64.so";
-      hash = "sha256-vwpo/y7fbVGxsEVItaSmar1DZQ8n5QAqVdc65SY+OmU=";
+      hash = "sha256-bAcPPH0hHtsfo73ingSnN9QiH1eviJtCaqpDWYm1OU8=";
     };
   };
-  upstreamHash = "sha256-Eh3GjdHOOxEGz2QMD6GmAACh7ajHamnlWyVaWUVN7sQ=";
-  upstreamVersion = "2.0.101497";
+  # Sunbird's tray runs `python3 -I -c` against PyGObject with the GTK 3 and AppIndicator typelibs.
+  trayPython = python3.withPackages (ps: [ ps.pygobject3 ]);
+  trayTypelibPath = lib.makeSearchPath "lib/girepository-1.0" (
+    map lib.getLib [
+      atk
+      gdk-pixbuf
+      gobject-introspection
+      gtk3
+      harfbuzz
+      libayatana-appindicator
+      pango
+    ]
+  );
+  upstreamHash = "sha256-JT32yQnWfcwAhqDdwrlG3R+PvUVQEAk7ibVa9nI6Tiw=";
+  upstreamVersion = "2.0.101686";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "discord-phoenix";
   version = if withSunbird then sunbird.discordVersion else upstreamVersion;
 
-  src = fetchurl {
-    url = "https://development.dl2.discordapp.net/distro/phoenix/development/linux/x64/${finalAttrs.version}/full.distro";
-    hash = if withSunbird then sunbird.discordHash else upstreamHash;
-  };
+  src =
+    let
+      channel = if withSunbird then sunbird.discordChannel else "development";
+    in
+    fetchurl {
+      url = "https://${channel}.dl2.discordapp.net/distro/phoenix/${channel}/linux/x64/${finalAttrs.version}/full.distro";
+      hash = if withSunbird then sunbird.discordHash else upstreamHash;
+    };
 
   nativeBuildInputs = [
     autoPatchelfHook
@@ -99,7 +135,8 @@ stdenv.mkDerivation (finalAttrs: {
   ++ lib.optionals withSunbird [ brotli ]
   ++ lib.optionals (!withSunbird) [ nodejs_24 ];
 
-  # DT_NEEDED dependencies of discord-phoenix, libdiscord_media_core.so, and libcef.so.
+  # DT_NEEDED dependencies of discord-phoenix, libdiscord_media_core.so, and libcef.so,
+  # plus the libva-x11 preload added in installPhase.
   buildInputs = [
     alsa-lib
     at-spi2-atk
@@ -112,6 +149,7 @@ stdenv.mkDerivation (finalAttrs: {
     glib
     libgbm
     libpulseaudio
+    libva
     libx11
     libxcb
     libxcomposite
@@ -157,6 +195,18 @@ stdenv.mkDerivation (finalAttrs: {
     rm -rf patched/share
     mv patched/* $out/libexec/discord-phoenix/
 
+    # The helper dlopens libopenh264 from a memfd and starts with an empty
+    # environment, so libstdc++ has to be loaded before that library needs it.
+    patchelf --add-needed libstdc++.so.6 \
+      $out/libexec/discord-phoenix/lib/discord-phoenix/discord-openh264-helper
+
+    # Host VA-API drivers dlopen libva-x11 from a RUNPATH that cannot reach it, so
+    # every executable that can load one has it loaded already.
+    for exe in bin/discord-phoenix lib/discord-phoenix/{discord_media,video-codec-probe} \
+      lib/discord-phoenix/modules/discord_cef-0/discord_cef/discord-phoenix-cef-helper; do
+      patchelf --add-needed libva-x11.so.2 $out/libexec/discord-phoenix/$exe
+    done
+
     ${lib.optionalString withSunbird ''
       install -Dm755 ${sunbird.loader} \
         $out/libexec/discord-phoenix/lib/libphoenix.so
@@ -171,34 +221,69 @@ stdenv.mkDerivation (finalAttrs: {
       $out/share/icons/hicolor/256x256/apps/discord-phoenix.png
 
     makeWrapper $out/libexec/discord-phoenix/bin/discord-phoenix $out/bin/discord-phoenix \
+      --prefix GIO_EXTRA_MODULES : ${glib-networking}/lib/gio/modules \
       --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${lib.escapeShellArg gstPluginPath} \
-      --prefix PATH : ${lib.makeBinPath [ xdg-utils ]} \
+      --prefix PATH : ${
+        lib.makeBinPath (
+          [
+            desktop-file-utils
+            kdePackages.kde-cli-tools
+            kdePackages.kdialog
+            kdePackages.kwallet
+            speechd
+            systemd
+            xdg-utils
+            zenity
+          ]
+          ++ lib.optionals withSunbird [
+            coreutils
+            libnotify
+            trayPython
+            wl-clipboard
+            xclip
+            xsel
+          ]
+        )
+      } \
       --prefix XDG_DATA_DIRS : "${gtk3}/share/gsettings-schemas/${gtk3.name}" \
-      --suffix VK_ADD_DRIVER_FILES : "${addDriverRunpath.driverLink}/share/vulkan/icd.d"
+      --suffix VK_ADD_DRIVER_FILES : "${addDriverRunpath.driverLink}/share/vulkan/icd.d" \
+      ${lib.optionalString withSunbird "--prefix GI_TYPELIB_PATH : ${trayTypelibPath}"}
 
     runHook postInstall
   '';
 
   # Applied to both executables and shared libraries (e.g. libdiscord_media_core.so):
   # preserves dlopen lookup of bundled media libs, system graphics/video drivers
-  # (CUDA/NVENC/NVDEC/Vulkan/VA-API), and media-core runtime deps.
+  # (CUDA/NVENC/NVDEC/Vulkan/VA-API), and media-core runtime deps. A dlopen only
+  # searches the caller's own RUNPATH, so what libcef.so, libffmpeg.so and
+  # libphoenix.so load by name has to be listed here, not only in runtimeDependencies.
   appendRunpaths = [
     "${placeholder "out"}/libexec/discord-phoenix/lib/discord-phoenix"
     "${addDriverRunpath.driverLink}/lib"
   ]
   ++ map (pkg: "${lib.getLib pkg}/lib") (
     [
+      curl
+      gdk-pixbuf
+      gst_all_1.gst-plugins-base
+      gst_all_1.gstreamer
+      gtk3
+      krb5
       libdrm
       libglvnd
+      libpulseaudio
       libva
+      libxcb
+      libxcursor
+      pciutils
+      pipewire
+      speechd
       vulkan-loader
       wayland
     ]
     ++ lib.optionals withSunbird [
-      curl
       fontconfig
-      gst_all_1.gstreamer
-      libxcb
+      glib
       xz
     ]
   );

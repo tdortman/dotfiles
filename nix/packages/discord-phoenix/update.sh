@@ -96,11 +96,16 @@ if [[ "$old_sunbird_version" != "$new_sunbird_version" ]]; then
   sunbird_url="$(jq -r '.distros["linux-x86_64"].url' <<<"$sunbird_discord")"
   sunbird_discord_sha="$(jq -r '.distros["linux-x86_64"].sha256' <<<"$sunbird_discord")"
 
-  if [[ ! "$sunbird_url" =~ ^https://development\.dl2\.discordapp\.net/distro/phoenix/development/linux/x64/([^/]+)/full\.distro$ ]]; then
+  if [[ ! "$sunbird_url" =~ ^https://([a-z]+)\.dl2\.discordapp\.net/distro/phoenix/([a-z]+)/linux/x64/([^/]+)/full\.distro$ ]]; then
     echo "error: unexpected Sunbird linux-x86_64 distro URL: $sunbird_url" >&2
     exit 1
   fi
-  new_sunbird_discord_version="${BASH_REMATCH[1]}"
+  new_sunbird_discord_channel="${BASH_REMATCH[1]}"
+  new_sunbird_discord_version="${BASH_REMATCH[3]}"
+  if [[ "$new_sunbird_discord_channel" != "${BASH_REMATCH[2]}" ]]; then
+    echo "error: mismatched channels in Sunbird linux-x86_64 distro URL: $sunbird_url" >&2
+    exit 1
+  fi
 
   if [[ ! "$sunbird_discord_sha" =~ ^[0-9a-f]{64}$ ]]; then
     echo "error: invalid Sunbird linux-x86_64 distro sha256: '$sunbird_discord_sha'" >&2
@@ -111,8 +116,9 @@ if [[ "$old_sunbird_version" != "$new_sunbird_version" ]]; then
   loader_url="https://github.com/sunbird-tools/sunbird/releases/download/v${new_sunbird_version}/libphoenix-linux-x86_64.so"
   new_loader_hash="$(nix store prefetch-file --json --hash-type sha256 "$loader_url" | jq -r '.hash')"
 
-  echo "Updating Sunbird: $old_sunbird_version -> $new_sunbird_version (Discord $new_sunbird_discord_version)"
+  echo "Updating Sunbird: $old_sunbird_version -> $new_sunbird_version (Discord $new_sunbird_discord_version, $new_sunbird_discord_channel)"
   sed -i -E "0,/^[[:space:]]*version = \"[^\"]+\";$/s|^([[:space:]]*version = \")[^\"]+(\";)$|\1${new_sunbird_version}\2|" "$path"
+  sed -i -E "s|^([[:space:]]*discordChannel = \")[^\"]+(\";)$|\1${new_sunbird_discord_channel}\2|" "$path"
   sed -i -E "s|^([[:space:]]*discordVersion = \")[^\"]+(\";)$|\1${new_sunbird_discord_version}\2|" "$path"
   sed -i -E "s|^([[:space:]]*discordHash = \")[^\"]+(\";)$|\1${new_sunbird_discord_hash}\2|" "$path"
   sed -i -E '/libphoenix-linux-x86_64\.so";/{n;s|^([[:space:]]*hash = ")[^"]+(";)$|\1'"$new_loader_hash"'\2|}' "$path"
