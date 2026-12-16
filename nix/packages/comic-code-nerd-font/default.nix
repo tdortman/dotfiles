@@ -11,7 +11,7 @@ stdenvNoCC.mkDerivation {
   version = "1";
 
   src = requireFile {
-    hash = "sha256-fQODaygKrl8Vzxd3rj5mQwlZdzEg9gJ33maICxPgi/U=";
+    hash = "sha256-rncsrr7RBa9Kcpxob/G2oF0KG81RBtirE0ELbK55gdg=";
     message = "Add the Comic Code font to the store with: nix-store --add-fixed sha256 ~/.local/share/fonts/ComicCode/ComicCodeLigaturesNerdFontMono-Regular.otf";
     name = "ComicCodeLigaturesNerdFontMono-Regular.otf";
   };

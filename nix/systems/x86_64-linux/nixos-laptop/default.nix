@@ -444,7 +444,6 @@
     gvfs.enable = true;
 
     kmscon.config = {
-      font-dpi = 256;
       font-name = "ComicCodeLigatures Nerd Font Mono";
       font-size = 30;
       hwaccel = true;
