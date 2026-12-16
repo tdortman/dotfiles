@@ -20,6 +20,8 @@
       "applications:discord.desktop"
       "applications:spotify.desktop"
     ];
+
+    tern.remote = true;
   };
 
   home.stateVersion = "26.11";
