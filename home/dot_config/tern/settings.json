@@ -48,6 +48,7 @@
     }
   ],
   "material": "Solid",
+  "glass_frost": 100,
   "lenses_disabled": [
     "docs.help"
   ],
@@ -74,7 +75,7 @@
   },
   "file_tree": {
     "open": true,
-    "width": 283
+    "width": 326
   },
   "git": {
     "sidebar_folded": [
