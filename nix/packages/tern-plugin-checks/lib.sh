@@ -121,9 +121,12 @@ form_open() {
 }
 
 # chat: opens a chat with the scripted ACP agent and sends it a prompt; the reply ends in a
-# question form, which is open when this returns.
+# question form, which is open and at rest when this returns.
 chat() {
   ctl ready >/dev/null
   ctl run "\"$tern acp fake --prompt go\"" >/dev/null
   wait_for "the agent's question form did not open" "$form" form_open
+  # shortcut: a fixed second of Tern's clock, where the form takes half of one to move into
+  # place; wait until its boxes stand still if Tern slows that motion.
+  ctl wait 1000 >/dev/null
 }
