@@ -813,6 +813,15 @@
 
   system.stateVersion = "25.05";
 
+  # `lpadmin -m everywhere` asks the printer for its capabilities, and the printer only answers
+  # while it is switched on. Otherwise, keep the queue as it is instead of failing cups.service.
+  systemd.services.cups.postStart = lib.mkBefore ''
+    if ! timeout 2 ${pkgs.runtimeShell} -c ': </dev/tcp/172.16.61.15/631' 2>/dev/null; then
+      echo "Printer unreachable, skipping CUPS provisioning."
+      exit 0
+    fi
+  '';
+
   virtualisation = {
     containers.enable = true;
 
