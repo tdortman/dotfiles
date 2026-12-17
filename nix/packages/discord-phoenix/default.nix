@@ -82,8 +82,8 @@ let
   patcher = fetchFromGitHub {
     owner = "Vendicated";
     repo = "DiscordPhoenixPatcher";
-    rev = "7c23b6f9089541c945c53e6f17e3625af518eba9";
-    hash = "sha256-IlxO/v4RGfov7Cc2/zUsQ+Yb9w9avz3hDEWGo4sZDtA=";
+    rev = "3f3e5e4f73781f2b603329fd8400b7642d146d67";
+    hash = "sha256-hFUa4Rx7weBwkB9EEvjMMbCZ70NGwOqJwAvcE9GWHn4=";
   };
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json
   # and handles the access gate itself.
