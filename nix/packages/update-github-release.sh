@@ -1,15 +1,20 @@
 #!/usr/bin/env nix-shell
-#!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix util-linux
+#!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix openssl util-linux
 # shellcheck shell=bash
 
-# Usage: update-github-release.sh [--tag <regex>] <name> <owner/repo> <attr>=<output>...
+# Usage: update-github-release.sh [--tag <regex>] [--signer <sha256>] <name> <owner/repo> <attr>=<output>...
 #
 # Bumps nix/packages/<name>/default.nix, or the overlay in
 # nix/overlays/<name>/default.nix that overrides `pkgs.<name>`, to the newest
 # version of <owner/repo>, then refreshes every `<attr> = "...";` hash from the
 # output it pins, in the order given: `hash=src`, `vendorHash=goModules`,
 # `cargoHash=cargoDeps`. An attr given more than once (`hash=src
-# hash=pnpmDeps`) maps to its lines in file order.
+# hash=pnpmDeps`) maps to its lines in file order. `<attr>=sums:<asset>` takes
+# the hash of <asset> from the SHA256SUMS.txt of release v<version> instead of
+# building, with `{version}` in <asset> standing for the version. With --signer
+# that file must carry a detached CMS signature, SHA256SUMS.txt.p7s, by the key
+# whose DER SubjectPublicKeyInfo has that SHA-256. The key alone is trusted,
+# not the certificate around it, which expires.
 #
 # By default the version comes from the `releases/latest` redirect, which is
 # not behind the rate-limited API and must be tagged v<version>. With --tag it
@@ -26,10 +31,18 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 tag_pattern=
-if [[ ${1-} == --tag ]]; then
-  tag_pattern=$2
+signer=
+while [[ ${1-} == --* ]]; do
+  case $1 in
+    --tag) tag_pattern=$2 ;;
+    --signer) signer=$2 ;;
+    *)
+      echo "error: unknown option $1" >&2
+      exit 1
+      ;;
+  esac
   shift 2
-fi
+done
 package=$1
 repo=$2
 shift 2
@@ -44,13 +57,18 @@ else
   echo "error: neither nix/packages/$package nor nix/overlays/$package exists" >&2
   exit 1
 fi
-fake_hash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+fake_hash="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 # Each attr needs one `<attr> = "...";` line per spec that names it.
 declare -A lines=([version]=1)
 for spec in "$@"; do
   attr=${spec%%=*}
   lines[$attr]=$((${lines[$attr]:-0} + 1))
+  # Only a `sums:` hash is covered by the signature.
+  if [[ -n $signer && ${spec#*=} != sums:* ]]; then
+    echo "error: --signer cannot verify $spec; use $attr=sums:<asset>" >&2
+    exit 1
+  fi
 done
 
 # Replaces the value of the <n>th (default: first) `<attr> = "...";` line.
@@ -96,10 +114,50 @@ echo "Updating $package: $old_version -> $new_version"
 
 # A half-updated package pairs the new version with stale hashes, so any failure
 # puts the file back.
-backup=$(mktemp)
-log=$(mktemp)
-cp "$path" "$backup"
-trap 'cp "$backup" "$path"; rm -f "$backup" "$log"' EXIT
+tmp=$(mktemp -d)
+cp "$path" "$tmp/backup"
+trap 'cp "$tmp/backup" "$path"; rm -rf "$tmp"' EXIT
+
+# Both set `hash` rather than print it, which leaves stdout to the build's
+# progress and errexit in force.
+
+# The hash of release asset $1 as SHA256SUMS.txt lists it.
+listed_hash() {
+  local url=https://github.com/$repo/releases/download/v$new_version/SHA256SUMS.txt
+  local sums=$tmp/SHA256SUMS.txt key sha256
+  curl -fsSL -o "$sums" "$url"
+  if [[ -n $signer ]]; then
+    curl -fsSL -o "$sums.p7s" "$url.p7s"
+    openssl cms -verify -binary -inform DER -in "$sums.p7s" -content "$sums" \
+      -noverify -signer "$tmp/signer.pem" -out /dev/null
+    key=$(openssl x509 -in "$tmp/signer.pem" -pubkey -noout |
+      openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)
+    if [[ $key != "$signer" ]]; then
+      echo "error: SHA256SUMS.txt of $repo v$new_version is signed by another key: $key" >&2
+      exit 1
+    fi
+  fi
+  sha256=$(sed -nE "s/^([0-9a-f]{64}) [ *]${1//./\\.}$/\1/p" "$sums")
+  if [[ ! $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+    echo "error: SHA256SUMS.txt of $repo v$new_version has no single hash for $1" >&2
+    exit 1
+  fi
+  hash=$(nix hash convert --hash-algo sha256 --to sri "$sha256")
+}
+
+# The hash Nix reports for output $1, whose `<attr>` line must hold the fake one.
+# The build is expected to fail on it; only the reported hash decides success.
+# nix draws its progress bar only on a terminal, so the build runs in script(1)'s
+# pty, which shows it live and records it.
+built_hash() {
+  SHELL=$BASH script --quiet --flush --command "$(printf '%q ' nix build --no-link "$target.$1")" "$tmp/log" || true
+  hash=$(sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' "$tmp/log" | tr '\r' '\n' |
+    sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' | head -n1)
+  if [[ -z "$hash" ]]; then
+    echo "error: cannot determine the hash of $target.$1" >&2
+    exit 1
+  fi
+}
 
 set_attr version "$new_version"
 
@@ -109,20 +167,16 @@ for spec in "$@"; do
   output=${spec#*=}
   seen[$attr]=$((${seen[$attr]:-0} + 1))
 
-  set_attr "$attr" "$fake_hash" "${seen[$attr]}"
-  # The build is expected to fail on the fake hash; only the hash it reports
-  # decides success. nix draws its progress bar only on a terminal, so the
-  # build runs in script(1)'s pty, which shows it live and records it in $log.
-  SHELL=$BASH script --quiet --flush --command "$(printf '%q ' nix build --no-link "$target.$output")" "$log" || true
-  hash=$(sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' "$log" | tr '\r' '\n' |
-    sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' | head -n1)
-  if [[ -z "$hash" ]]; then
-    echo "error: cannot determine $attr from $target.$output" >&2
-    exit 1
+  if [[ $output == sums:* ]]; then
+    asset=${output#sums:}
+    listed_hash "${asset//\{version\}/$new_version}"
+  else
+    set_attr "$attr" "$fake_hash" "${seen[$attr]}"
+    built_hash "$output"
   fi
   set_attr "$attr" "$hash" "${seen[$attr]}"
   echo "  $attr ($output): $hash"
 done
 
 trap - EXIT
-rm -f "$backup" "$log"
+rm -rf "$tmp"
