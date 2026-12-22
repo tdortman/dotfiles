@@ -187,6 +187,7 @@
 
   custom = {
     backups.snapshots.enable = true;
+    common.ternRemoteLan = true;
     fingerprint.enable = true;
 
     flatpak = {

@@ -13,9 +13,13 @@
     ./security.nix
   ];
 
-  options.custom.common.username = lib.mkOption {
-    type = lib.types.str;
-    description = "Primary user for this host";
+  options.custom.common = {
+    ternRemoteLan = lib.mkEnableOption "Tern remote access from private network addresses";
+
+    username = lib.mkOption {
+      type = lib.types.str;
+      description = "Primary user for this host";
+    };
   };
 
   config = {
@@ -140,6 +144,16 @@
         LC_TELEPHONE = "C.UTF-8";
       };
     };
+
+    # `tern remote serve --user`, reachable from private and link-local source addresses only.
+    networking.firewall.extraCommands = lib.mkIf config.custom.common.ternRemoteLan ''
+      for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        iptables -A nixos-fw -p udp -s "$net" --dport 8376 -j nixos-fw-accept
+      done
+      for net in fc00::/7 fe80::/10; do
+        ip6tables -A nixos-fw -p udp -s "$net" --dport 8376 -j nixos-fw-accept
+      done
+    '';
 
     nix = {
       # The 2.95 line has no `mimalloc` meson option, but nixpkgs passes

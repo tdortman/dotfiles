@@ -279,6 +279,7 @@
       snapshots.enable = true;
     };
 
+    common.ternRemoteLan = true;
     disableWakeFromHibernate.enable = true;
 
     display-layout = {

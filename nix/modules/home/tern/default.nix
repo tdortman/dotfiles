@@ -80,12 +80,13 @@ in
     };
 
     # Mirrors the unit `tern remote install --user` writes, but follows the current package.
+    # Direct LAN connections only: no relay, STUN lookup or router port mapping.
     systemd.user.services.tern-remote = lib.mkIf cfg.remote {
       Install.WantedBy = [ "default.target" ];
 
       Service = {
         Type = "exec";
-        ExecStart = "${lib.getExe pkgs.custom.tern} remote serve --user --state-dir ${config.xdg.configHome}/tern";
+        ExecStart = "${lib.getExe pkgs.custom.tern} remote serve --user --state-dir ${config.xdg.configHome}/tern --relay none --no-stun --no-portmap";
         # The session daemon and its shells outlive the server; a stop signals only the server.
         KillMode = "process";
         Restart = "on-failure";
