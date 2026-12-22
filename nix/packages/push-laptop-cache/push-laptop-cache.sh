@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Builds what nixos-laptop would otherwise compile and pushes it to the public
 # tdortman Cachix cache. Only outputs the laptop uses and that take a while to
 # build go up. It leaves out unfree packages whose license forbids

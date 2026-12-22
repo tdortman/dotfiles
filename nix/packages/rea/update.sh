@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #!nix-shell -i bash -p bash coreutils curl gnused jq nix nodejs git
+# shellcheck shell=bash
 
 # The REA CLI comes from the llm-agents flake input, so `nix flake update`
 # moves it. REA admits several analysis tools only at the release it audited,

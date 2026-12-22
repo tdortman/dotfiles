@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #!nix-shell -i bash -p bash curl git gnused jq nix
+# shellcheck shell=bash
 
 # The suite is five GitHub release tarballs, so the version comes from the
 # `releases/latest` redirect and the hash is taken by prefetching the tarball

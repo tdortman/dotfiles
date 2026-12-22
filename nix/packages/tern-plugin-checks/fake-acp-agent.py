@@ -28,7 +28,10 @@ def update(session, body):
 
 
 def say(session, value):
-    update(session, {"sessionUpdate": "agent_message_chunk", "content": text(value + "\n\n")})
+    update(
+        session,
+        {"sessionUpdate": "agent_message_chunk", "content": text(value + "\n\n")},
+    )
 
 
 def tool(session, call, kind, title, raw, output, name=None):
@@ -56,12 +59,36 @@ def tool(session, call, kind, title, raw, output, name=None):
 
 def turn(session):
     say(session, "Looking at the repository.")
-    tool(session, "run", "execute", "ls -la src", {"command": "ls -la src"}, "main.rs\nlib.rs\nutil.rs")
-    tool(session, "read", "read", "Read src/main.rs", {"path": "src/main.rs"}, "fn main() {}\n")
-    tool(session, "search", "search", "plugin manifest", {"query": "plugin manifest"}, "3 results")
+    tool(
+        session,
+        "run",
+        "execute",
+        "ls -la src",
+        {"command": "ls -la src"},
+        "main.rs\nlib.rs\nutil.rs",
+    )
+    tool(
+        session,
+        "read",
+        "read",
+        "Read src/main.rs",
+        {"path": "src/main.rs"},
+        "fn main() {}\n",
+    )
+    tool(
+        session,
+        "search",
+        "search",
+        "plugin manifest",
+        {"query": "plugin manifest"},
+        "3 results",
+    )
     tool(session, "lookup", "other", "lookup", {"key": "value"}, "done", name="lookup")
     child = "subagent"
-    update(session, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Explorer"})
+    update(
+        session,
+        {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Explorer"},
+    )
     update(
         child,
         {
@@ -73,10 +100,19 @@ def turn(session):
         },
     )
     say(child, "Reading the plugins.")
-    tool(child, "list", "execute", "ls plugins", {"command": "ls plugins"}, "acp-ask\nacp-concise")
+    tool(
+        child,
+        "list",
+        "execute",
+        "ls plugins",
+        {"command": "ls plugins"},
+        "acp-ask\nacp-concise",
+    )
     say(child, "Two plugins found.")
     idle = {"state": "idle", "stopReason": "end_turn"}
-    update(session, {"sessionUpdate": "subagent_update", "sessionId": child, "state": idle})
+    update(
+        session, {"sessionUpdate": "subagent_update", "sessionId": child, "state": idle}
+    )
     say(session, "Two questions before I continue.")
     send(
         {
@@ -93,13 +129,21 @@ def turn(session):
                             "type": "string",
                             "title": "Session store",
                             "description": "Where sessions live",
-                            "oneOf": [{"const": "sqlite", "title": "SQLite"}, {"const": "redis", "title": "Redis"}],
+                            "oneOf": [
+                                {"const": "sqlite", "title": "SQLite"},
+                                {"const": "redis", "title": "Redis"},
+                            ],
                         },
                         "q1_other": {"type": "string", "title": "Other"},
                         "q2": {
                             "type": "array",
                             "title": "Checks to run",
-                            "items": {"anyOf": [{"const": "lint", "title": "Lint"}, {"const": "test", "title": "Tests"}]},
+                            "items": {
+                                "anyOf": [
+                                    {"const": "lint", "title": "Lint"},
+                                    {"const": "test", "title": "Tests"},
+                                ]
+                            },
                         },
                         "q2_other": {"type": "string", "title": "Other"},
                     },
@@ -116,7 +160,12 @@ for line in sys.stdin:
     if method == "initialize":
         capabilities = {"loadSession": False, "promptCapabilities": {}}
         info = {"name": "fake", "title": "Fake", "version": "0"}
-        result = {"protocolVersion": 1, "agentCapabilities": capabilities, "agentInfo": info, "authMethods": []}
+        result = {
+            "protocolVersion": 1,
+            "agentCapabilities": capabilities,
+            "agentInfo": info,
+            "authMethods": [],
+        }
         send({"id": ident, "result": result})
     elif method == "session/new":
         send({"id": ident, "result": {"sessionId": "main"}})

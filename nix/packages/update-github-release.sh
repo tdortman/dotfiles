@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #!nix-shell -i bash -p bash coreutils curl git gnugrep gnused nix util-linux
+# shellcheck shell=bash
 
 # Usage: update-github-release.sh [--tag <regex>] <name> <owner/repo> <attr>=<output>...
 #

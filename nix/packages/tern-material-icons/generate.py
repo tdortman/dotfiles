@@ -37,7 +37,9 @@ def nested(groups, selector, declarations):
         yield f"{selectors}{{{declarations(icon)}}}"
 
 
-def write_plugin(out, theme_dir, icon_files, version, plugin_id, name, icon, description, css):
+def write_plugin(
+    out, theme_dir, icon_files, version, plugin_id, name, icon, description, css
+):
     size = len(css.encode())
     if size > STYLES_LIMIT:
         sys.exit(f"{plugin_id}: styles are {size} bytes, over Tern's {STYLES_LIMIT}")
@@ -46,7 +48,9 @@ def write_plugin(out, theme_dir, icon_files, version, plugin_id, name, icon, des
     for file in sorted(icon_files):
         shutil.copyfile(theme_dir / "icons" / file, plugin / "icons" / file)
     (plugin / "styles.css").write_text(css)
-    (plugin / "window.luau").write_text("-- Everything this plugin does is in styles.css.\n")
+    (plugin / "window.luau").write_text(
+        "-- Everything this plugin does is in styles.css.\n"
+    )
     (plugin / "plugin.toml").write_text(
         "schema = 1\n"
         f'id = "{plugin_id}"\n'
@@ -63,7 +67,8 @@ def main(theme_dir, out):
     theme = json.loads((theme_dir / "dist/material-icons.json").read_text())
     version = json.loads((theme_dir / "package.json").read_text())["version"]
     icon_file = {
-        icon: PurePosixPath(definition["iconPath"]).name for icon, definition in theme["iconDefinitions"].items()
+        icon: PurePosixPath(definition["iconPath"]).name
+        for icon, definition in theme["iconDefinitions"].items()
     }
     used = set()
 
@@ -82,9 +87,17 @@ def main(theme_dir, out):
     extensions = theme["fileExtensions"].items()
     rules = []
     for segments in sorted({ext.count(".") for ext, _ in extensions}):
-        groups = by_icon((ext, icon) for ext, icon in extensions if ext.count(".") == segments)
-        rules += nested(groups, lambda ext: f"&[data-name$={css_string('.' + ext)}]", background)
-    rules += nested(by_icon(theme["fileNames"].items()), lambda name: f"&[data-name={css_string(name)}]", background)
+        groups = by_icon(
+            (ext, icon) for ext, icon in extensions if ext.count(".") == segments
+        )
+        rules += nested(
+            groups, lambda ext: f"&[data-name$={css_string('.' + ext)}]", background
+        )
+    rules += nested(
+        by_icon(theme["fileNames"].items()),
+        lambda name: f"&[data-name={css_string(name)}]",
+        background,
+    )
     css = (
         header
         + f'.ft-ic[data-kind="file"]{{{background(theme["file"])};\n'
@@ -92,16 +105,30 @@ def main(theme_dir, out):
         + '\n}\n.ft-ic[data-kind="file"]>svg.ico{display:none}\n'
     )
     write_plugin(
-        out, theme_dir, used, version, "material-file-icons", "Material file icons", "file",
-        "Material Icon Theme's file icons in the Files pane.", css,
+        out,
+        theme_dir,
+        used,
+        version,
+        "material-file-icons",
+        "Material file icons",
+        "file",
+        "Material Icon Theme's file icons in the Files pane.",
+        css,
     )
 
     # Expanded folder icons are always the collapsed icon's `-open` variant.
     assert theme["folderExpanded"] == theme["folder"] + "-open"
-    assert all(theme["folderNamesExpanded"].get(name) == icon + "-open" for name, icon in theme["folderNames"].items())
+    assert all(
+        theme["folderNamesExpanded"].get(name) == icon + "-open"
+        for name, icon in theme["folderNames"].items()
+    )
     used.clear()
     rules = ['&[data-open="true"]{background-image:var(--mi-o)}']
-    rules += nested(by_icon(theme["folderNames"].items()), lambda name: f"&[data-name={css_string(name)}]", folder)
+    rules += nested(
+        by_icon(theme["folderNames"].items()),
+        lambda name: f"&[data-name={css_string(name)}]",
+        folder,
+    )
     css = (
         header
         + f'.ft-ic[data-kind="dir"]{{{folder(theme["folder"])};background-image:var(--mi-c);\n'
@@ -109,8 +136,15 @@ def main(theme_dir, out):
         + '\n}\n.ft-ic[data-kind="dir"]>svg.ico{display:none}\n'
     )
     write_plugin(
-        out, theme_dir, used, version, "material-folder-icons", "Material folder icons", "folder-open",
-        "Material Icon Theme's folder icons in the Files pane.", css,
+        out,
+        theme_dir,
+        used,
+        version,
+        "material-folder-icons",
+        "Material folder icons",
+        "folder-open",
+        "Material Icon Theme's folder icons in the Files pane.",
+        css,
     )
 
 

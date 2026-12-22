@@ -74,7 +74,18 @@ LARGEST_BOX = 256
 # How many calls deep a pointer is followed once it is passed on.
 MOST_FORWARDS = 4
 # Instructions that read their first operand without writing it.
-READS_FIRST = ("cmp", "test", "bt", "ucomiss", "ucomisd", "comiss", "comisd", "push", "call", "jmp")
+READS_FIRST = (
+    "cmp",
+    "test",
+    "bt",
+    "ucomiss",
+    "ucomisd",
+    "comiss",
+    "comisd",
+    "push",
+    "call",
+    "jmp",
+)
 
 
 class LocateError(Exception):
@@ -153,7 +164,9 @@ class Image:
         for offset, size, start in self.code if code_only else self.segments:
             if start <= vaddr < start + size:
                 return offset + vaddr - start
-        raise LocateError(f"{vaddr:#x} is outside the {'code' if code_only else 'image'}")
+        raise LocateError(
+            f"{vaddr:#x} is outside the {'code' if code_only else 'image'}"
+        )
 
     @cached_property
     def relocated(self) -> dict[int, int]:
@@ -168,7 +181,9 @@ class Image:
         table = self.file_offset(tags[DT_RELA], code_only=False)
         entries = struct.iter_unpack("<QQq", self.data[table : table + tags[DT_RELASZ]])
         return {
-            slot: target for slot, info, target in entries if info & 0xFFFFFFFF == R_X86_64_RELATIVE
+            slot: target
+            for slot, info, target in entries
+            if info & 0xFFFFFFFF == R_X86_64_RELATIVE
         }
 
     def instructions(self, vaddr: int, limit: int) -> Iterator[CsInsn]:
@@ -401,7 +416,9 @@ def measured_nodes(image: Image, entry: int) -> tuple[int, tuple[int, ...], int]
     (node_rect,) = callees
     box_size = accessed_bytes(image, node_rect, "rdi")
     if not 0 < box_size <= LARGEST_BOX:
-        raise LocateError(f"the function at {node_rect:#x} measures into a box of {box_size} bytes")
+        raise LocateError(
+            f"the function at {node_rect:#x} measures into a box of {box_size} bytes"
+        )
     return node_rect, tuple(dict.fromkeys(nodes)), box_size
 
 
@@ -460,11 +477,22 @@ def advance(insn: CsInsn, held: Held) -> Held:
     destination = place(operands[0]) if operands else None
     if insn.mnemonic == "call":
         gained = {("rax", offset) for offset in offsets("rdi")}
-    elif insn.mnemonic == "lea" and destination and (field := field_of(insn, operands[1])):
+    elif (
+        insn.mnemonic == "lea"
+        and destination
+        and (field := field_of(insn, operands[1]))
+    ):
         gained = {(destination, offset + field[1]) for offset in offsets(field[0])}
-    elif insn.mnemonic in ("add", "sub") and operands[1].type == X86_OP_IMM and destination:
+    elif (
+        insn.mnemonic in ("add", "sub")
+        and operands[1].type == X86_OP_IMM
+        and destination
+    ):
         sign = 1 if insn.mnemonic == "add" else -1
-        gained = {(destination, offset + sign * operands[1].imm) for offset in offsets(destination)}
+        gained = {
+            (destination, offset + sign * operands[1].imm)
+            for offset in offsets(destination)
+        }
     elif (
         (insn.mnemonic == "mov" or insn.mnemonic.startswith("cmov"))
         and destination
@@ -481,7 +509,11 @@ def advance(insn: CsInsn, held: Held) -> Held:
     kept = {
         (holder, offset)
         for holder, offset in held
-        if (holder not in written if isinstance(holder, str) else holder[0] not in written)
+        if (
+            holder not in written
+            if isinstance(holder, str)
+            else holder[0] not in written
+        )
         and not (
             slot
             and isinstance(holder, tuple)
@@ -494,7 +526,9 @@ def advance(insn: CsInsn, held: Held) -> Held:
 
 
 @cache
-def accessed_bytes(image: Image, entry: int, pointer: str, forwards: int = MOST_FORWARDS) -> int:
+def accessed_bytes(
+    image: Image, entry: int, pointer: str, forwards: int = MOST_FORWARDS
+) -> int:
     """How far past the address in register `pointer` at `entry` the function there reads
     or writes, counting what the functions it passes the pointer on to access.
 
@@ -512,7 +546,9 @@ def accessed_bytes(image: Image, entry: int, pointer: str, forwards: int = MOST_
             following = insn.address + insn.size
             code[insn.address] = insn
             next_of[insn.address] = successors(insn)
-            pending += [target for target in next_of[insn.address] if target != following]
+            pending += [
+                target for target in next_of[insn.address] if target != following
+            ]
             if following not in next_of[insn.address]:
                 break
         else:
@@ -541,7 +577,8 @@ def accessed_bytes(image: Image, entry: int, pointer: str, forwards: int = MOST_
                     if callee is None or not forwards:
                         raise LocateError(f"the call at {address:#x} gets the pointer")
                     reach = max(
-                        reach, offset + accessed_bytes(image, callee, argument, forwards - 1)
+                        reach,
+                        offset + accessed_bytes(image, callee, argument, forwards - 1),
                     )
             continue
         for operand in insn.operands:
@@ -550,8 +587,12 @@ def accessed_bytes(image: Image, entry: int, pointer: str, forwards: int = MOST_
             for holder, offset in held:
                 if holder != register(insn, operand.mem.base):
                     continue
-                if operand.mem.index != X86_REG_INVALID or insn.mnemonic.startswith("rep"):
-                    raise LocateError(f"cannot tell how far the access at {address:#x} reaches")
+                if operand.mem.index != X86_REG_INVALID or insn.mnemonic.startswith(
+                    "rep"
+                ):
+                    raise LocateError(
+                        f"cannot tell how far the access at {address:#x} reaches"
+                    )
                 if insn.mnemonic != "lea":
                     reach = max(reach, offset + operand.mem.disp + operand.size)
         operands = insn.operands
@@ -644,7 +685,9 @@ def locate(image: Image) -> tuple[Check, Placement]:
 
 
 def array(values: bytes | tuple[int, ...], kind: str) -> str:
-    return f"std::array<{kind}, {len(values)}>{{{', '.join(f'{v:#04x}' for v in values)}}}"
+    return (
+        f"std::array<{kind}, {len(values)}>{{{', '.join(f'{v:#04x}' for v in values)}}}"
+    )
 
 
 def assembly(code: bytes) -> str:

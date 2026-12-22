@@ -247,6 +247,8 @@ probe_ns() { # mount-namespace probe gating the fake-/sys + store-bind runtime h
   if command -v unshare >/dev/null; then
     local probe_target=""
     probe_target=$(head -n 1 <<<"$KS_TARGETS" || true)
+    # The bash that unshare starts expands these, not this script.
+    # shellcheck disable=SC2016
     if [[ -z "$probe_target" ]]; then
       if FAKESYS="$FAKESYS" unshare --user --map-root-user --mount --propagation private bash -c 'mount --bind "$FAKESYS" /sys && test -d /sys/bus/pci/devices' 2>/dev/null; then
         NS_OK=1

@@ -1,5 +1,6 @@
 #!/usr/bin/env nix-shell
 #!nix-shell -i bash -p bash coreutils curl git gnused jq nix
+# shellcheck shell=bash
 
 set -euo pipefail
 

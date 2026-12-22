@@ -10,7 +10,6 @@ import os
 import re
 import subprocess
 import sys
-from typing import List, Tuple
 
 import click
 
@@ -21,10 +20,10 @@ logger.setLevel(logging.DEBUG)
 
 
 # DEPRECATED, to be removed soon.
-def build_mnt_to_drive_table() -> List[Tuple[str, str]]:
+def build_mnt_to_drive_table() -> list[tuple[str, str]]:
     """Using the mount command, figure out how windows drive letters are mounted in WSL."""
     table = []
-    completed = subprocess.run("mount", stdout=subprocess.PIPE)
+    completed = subprocess.run("mount", stdout=subprocess.PIPE, check=False)
     # result of command above will be e.g.
     # C:\ on /mnt/c type drvfs (rw,noatime,uid=1000,gid=1000,umask=22,metadata,case=off)
     # D:\ on /mnt/d type drvfs (rw,noatime,uid=1000,gid=1000,umask=22,metadata,case=off)
@@ -77,7 +76,7 @@ def escape_for_cmd_exe(arg):
     meta_re = re.compile(
         "(" + "|".join(re.escape(char) for char in list(meta_chars)) + ")"
     )
-    meta_map = {char: "^%s" % char for char in meta_chars}
+    meta_map = {char: f"^{char}" for char in meta_chars}
 
     def escape_meta_chars(m):
         char = m.group(1)
@@ -88,7 +87,7 @@ def escape_for_cmd_exe(arg):
 
 # DEPRECATED, to be removed soon. Replaced by much simpler wslpath version below
 def convert_filename_to_windows(
-    fn: str, drive_lut: List[Tuple[str, str]], distro_name: str
+    fn: str, drive_lut: list[tuple[str, str]], distro_name: str
 ) -> str:
     """Given a filename, convert to Windows-compatible double-backslashed `D:\\my\\path` path or to
     `$wsl\\\\distro\\path` WSL-locator.
@@ -97,8 +96,7 @@ def convert_filename_to_windows(
     # sometimes we get passed a file:// prefix that has to be stripped before
     # realpath gets to it
     file_prefix = "file://"
-    if fn.startswith(file_prefix):
-        fn = fn[len(file_prefix) :]
+    fn = fn.removeprefix(file_prefix)
 
     # make sure we have full, real location (absolute and symlinks resolved)
     real_fn = os.path.realpath(fn)
@@ -134,8 +132,7 @@ def convert_filename_to_windows_new(fn: str) -> str:
     # sometimes we get passed a file:// prefix that has to be stripped before
     # realpath gets to it
     file_prefix = "file://"
-    if fn.startswith(file_prefix):
-        fn = fn[len(file_prefix) :]
+    fn = fn.removeprefix(file_prefix)
 
     winfn = subprocess.check_output(["wslpath", "-aw", fn]).decode("utf-8").strip()
     return winfn
@@ -194,7 +191,7 @@ def main(logfile, file_or_url):
         sp_run_arg = [get_cmd_path(), "/c", "start", escape_for_cmd_exe(file_or_url)]
         # sp_run_arg = ["explorer.exe", escape_for_cmd_exe(fn)]
         logger.info(f"http(s) -> subprocess.run() -> {sp_run_arg}")
-        subprocess.run(sp_run_arg)
+        subprocess.run(sp_run_arg, check=False)
         return
 
     # winfn = convert_filename_to_windows(
@@ -207,7 +204,7 @@ def main(logfile, file_or_url):
     sp_run_arg = [get_explorer_path(), winfn]
     logger.info("====================>")
     logger.info(f"http(s) -> subprocess.run() -> {sp_run_arg}")
-    completed_process = subprocess.run(sp_run_arg)
+    completed_process = subprocess.run(sp_run_arg, check=False)
     logger.info(completed_process)
     logger.info("================DONE.")
     # subprocess.run(["cmd.exe", "/c", "start", "", winfn])

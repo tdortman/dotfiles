@@ -560,10 +560,10 @@ def class_use(image: Image, site: int, literal: int, name: str) -> Call | None:
     return None
 
 
-def text_call(image: Image, site: int, name: str) -> Call:
-    """The call that gives the element classed at `site` its text: after
+def text_callee(image: Image, site: int, name: str) -> int:
+    """The function that gives the element classed at `site` its text: after
     set_class(dom, element, class), the first direct call that takes the same DOM in rsi
-    and the element in edx:ecx, as a keyed-text function takes its parent."""
+    and the element in edx:ecx, as a keyed-text function takes its parent, is to it."""
     events = walk(image, site, TEXT_WINDOW)
     set_class = next(event for event in events if isinstance(event, Call))
     element = [set_class.arguments[name] for name in ("rdi", "rsi", "rdx")]
@@ -576,7 +576,7 @@ def text_call(image: Image, site: int, name: str) -> Call:
             and event.target is not None
             and [event.arguments[name] for name in ("rsi", "rdx", "rcx")] == element
         ):
-            return event
+            return event.target
     raise LocateError(
         f"nothing takes the `{name}` element classed at {site:#x} as the parent of its "
         f"text within {TEXT_WINDOW} instructions"
@@ -699,7 +699,8 @@ def forwarding_slot(image: Image, function: int) -> int:
     slots = {
         call.slot
         for call in slot_calls(function_events(image, function))
-        if [call.arguments[name] for name in ARGUMENT_REGISTERS[:5]] == given
+        if call.slot is not None
+        and [call.arguments[name] for name in ARGUMENT_REGISTERS[:5]] == given
     }
     if len(slots) != 1:
         raise LocateError(
@@ -720,7 +721,7 @@ def analyse_text_node(image: Image, function: int) -> TextNode:
     text, dom, node = Entry("rdi"), Entry("rsi"), [Entry("rdx"), Entry("rcx")]
     events = function_events(image, function)
     setters = [
-        call
+        (call, call.target)
         for call in events
         if isinstance(call, Call)
         and call.target is not None
@@ -737,9 +738,12 @@ def analyse_text_node(image: Image, function: int) -> TextNode:
             f"text-node function at {function:#x} sets its text through {len(setters)} "
             f"calls, want 1"
         )
-    (set_text,) = setters
-    pointer = set_text.arguments["rcx"].source.offset
-    length = set_text.arguments["r8"].source.offset
+    ((set_text, callee),) = setters
+    pointer, length = (
+        part.source.offset
+        for name in ("rcx", "r8")
+        if isinstance(part := set_text.arguments[name], Load)
+    )
     fields = {
         event.memory.offset
         for event in events
@@ -757,7 +761,7 @@ def analyse_text_node(image: Image, function: int) -> TextNode:
         )
     slot = set_text.slot
     if slot is None:
-        slot = forwarding_slot(image, set_text.target)
+        slot = forwarding_slot(image, callee)
     target = image.slot_target(slot)
     if target is None or not image.is_code(target):
         raise LocateError(f"GOT slot {slot:#x} does not hold a function")
@@ -919,17 +923,17 @@ def locate(image: Image) -> Layout:
         if not found:
             raise LocateError(f"no Git block element gets class `{name}` any more")
     slots = {call.slot for found in uses.values() for _, call in found}
-    if len(slots) != 1 or None in slots:
+    set_class_slot = next(iter(slots)) if len(slots) == 1 else None
+    if set_class_slot is None:
         raise LocateError(
             f"Git block classes are set through {len(slots)} functions, want 1 GOT slot"
         )
-    (set_class_slot,) = slots
     set_class = image.slot_target(set_class_slot)
     if set_class is None or not image.is_code(set_class):
         raise LocateError(f"GOT slot {set_class_slot:#x} does not hold a function")
 
     keyed_texts = {
-        name: {text_call(image, site, name).target for site, _ in found}
+        name: {text_callee(image, site, name) for site, _ in found}
         for name, found in uses.items()
     }
     if len(keyed_texts[SPAN_CLASS]) != 1:

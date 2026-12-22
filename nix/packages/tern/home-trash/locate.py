@@ -166,7 +166,9 @@ def test_before(image: Image, site: int) -> Test | None:
             continue
         return Test(
             address=start,
-            shipped=bytes(image.data[image.file_offset(start) : image.file_offset(site)]),
+            shipped=bytes(
+                image.data[image.file_offset(start) : image.file_offset(site)]
+            ),
             file_device=file_device,
             folder_device=slots[0],
             volume=branch.operands[0].imm,
@@ -205,7 +207,9 @@ def locate(image: Image) -> Test:
 
 
 def array(values: bytes, kind: str) -> str:
-    return f"std::array<{kind}, {len(values)}>{{{', '.join(f'{v:#04x}' for v in values)}}}"
+    return (
+        f"std::array<{kind}, {len(values)}>{{{', '.join(f'{v:#04x}' for v in values)}}}"
+    )
 
 
 def frame_operand(disp: int) -> str:
