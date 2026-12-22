@@ -10,14 +10,14 @@ work=$(mktemp -d)
 folder=$work/folder
 export TERN_CONFIG_DIR=$work/config TERN_DAEMON_SOCKET=$work/daemon.sock STENCIL_LOG_DIR=$work/logs
 # A headless Tern loads plugins only as the fixtures of a Tern checkout: the folder
-# crates/plugins/fixtures beside this root.
-export STENCIL_FIXTURE_ROOT=$work/checkout/crates/tern
+# app/tern-plugins/fixtures beside this root.
+export STENCIL_FIXTURE_ROOT=$work/checkout/app/tern
 # Panes run the shell `chat` types into.
 SHELL=$(command -v bash)
 export SHELL
 
-mkdir -p "$TERN_CONFIG_DIR" "$STENCIL_FIXTURE_ROOT" "$work/checkout/crates/plugins" "$folder"
-cp -rL "$2" "$work/checkout/crates/plugins/fixtures"
+mkdir -p "$TERN_CONFIG_DIR" "$STENCIL_FIXTURE_ROOT" "$work/checkout/app/tern-plugins" "$folder"
+cp -rL "$2" "$work/checkout/app/tern-plugins/fixtures"
 chmod -R u+w "$work/checkout"
 jq --null-input --arg python "$(command -v python3)" --arg agent "$here/fake-acp-agent.py" \
   '{agents: {custom: [{id: "fake", name: "Fake", command: $python, args: [$agent], env: {}}]}}' \
@@ -60,7 +60,7 @@ load_plugins() {
   local sheets plugin
   ctl plugins fixtures >/dev/null
   sheets=$(ctl css | jq --raw-output '.sheets[].name')
-  for plugin in "$work"/checkout/crates/plugins/fixtures/*/; do
+  for plugin in "$work"/checkout/app/tern-plugins/fixtures/*/; do
     plugin=$(basename "$plugin")
     grep --quiet "^plugin:local:$plugin:" <<<"$sheets" ||
       fail "Tern loaded nothing of the plugin $plugin; its plugins' sheets are: $(grep ^plugin: <<<"$sheets" | tr '\n' ' ')"

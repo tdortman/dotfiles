@@ -18,8 +18,8 @@ local concise = [[
     display: none;
   }
 
-  /* The Bash card puts its command in the body rather than the header. */
-  &[data-role="omp.tool.bash"]:has([data-role="omp.tool.bash.command"]) {
+  /* A Bash card without a summary has an empty header, so its command stands in from the body. */
+  &[data-role="omp.tool.bash"]:has([data-role="omp.tool.bash.command"]):not(:has(> .sf-tool-head .sf-tool-target)) {
     position: relative;
     /* The conversation line through the command belongs to an open card. */
     --line-rest: transparent;
@@ -68,9 +68,8 @@ tern.css("details", [[
   > .sf-tool[data-role="omp.tool.tool"]:is(:not(.collapsed), .sf-work-open)
   > .sf-tool-head:has(.sf-tool-target.text) {
   align-items: flex-start;
-  padding-block: 4px;
 
-  .sf-tool-target.text {
+  :is(.sf-work-cmd, .sf-tool-target.text) {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     text-overflow: clip;
@@ -80,8 +79,9 @@ tern.css("details", [[
 
 tern.css("subagents", [[
 /*
- * An open subagent row takes the chat over, as omp's subagent view does: the
- * rest of the transcript hides, and its pinned head leads back.
+ * An open subagent step takes the chat over, as omp's subagent view does: the
+ * rest of the transcript hides, and its pinned head leads back. A running step
+ * has its own head; a finished one has its line of the folded work for one.
  */
 .sf-main:not([data-app="omp"]):has(> .sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
   > :not(.sf-tool[data-role="omp.tool.task"]:not(.collapsed)) {
@@ -95,17 +95,18 @@ tern.css("subagents", [[
     background: var(--tv-bg, var(--bg));
     /* The upward shadow covers the scroller's top padding, where scrolled rows would show. */
     box-shadow: 0 -24px 0 var(--tv-bg, var(--bg)), 0 1px 0 var(--l1);
+  }
 
-    &::before {
-      content: "← Chat";
-      flex: none;
-      margin-right: 6px;
-      padding: 0 8px;
-      border-radius: 999px;
-      font: 500 12px/20px var(--sans);
-      color: var(--t2);
-      background: var(--l1);
-    }
+  > .sf-tool > .sf-tool-head::before,
+  > .sf-work-line > .sf-work-row::before {
+    content: "← Chat";
+    flex: none;
+    margin-right: 6px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font: 500 12px/20px var(--sans);
+    color: var(--t2);
+    background: var(--l1);
   }
 }
 ]])

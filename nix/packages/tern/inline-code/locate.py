@@ -10,11 +10,12 @@
 Tern ships stripped and its internal addresses move with every release, so nothing here is
 an address. The Git block's class names lead to Tern's set-class function and to what Tern
 does next with each element it gives such a class: it passes the element to a keyed-text
-function, which gets the element's text node from a text-node function and places it with
-the insert-child function. Following those calls gives the three GOT slots the hook
-swaps, set-class, set-text and insert-child, and the functions it builds chips with, down
-to the keyed-span function that makes the commit list's subject element. Any mismatch
-fails the build instead of hooking code that changed.
+function, which gets the element's text node from a text-node function and hands it to the
+place function, which puts it under the element with the insert-child function. Following
+those calls gives the three GOT slots the hook swaps, set-class, set-text and insert-child,
+and the functions it builds chips with, down to the keyed-span function that makes the
+commit list's subject element. Any mismatch fails the build instead of hooking code that
+changed.
 """
 
 import mmap
@@ -200,7 +201,7 @@ type Event = Call | Access | Compare | Return | Truncated
 
 @dataclass(frozen=True)
 class KeyedText:
-    insert_child_slot: int
+    place_slot: int
     discard_child: int
     text_node: int
 
@@ -628,14 +629,15 @@ def element_maker(image: Image, site: int, set_class: Call) -> int:
 
 def analyse_keyed_text(image: Image, function: int) -> KeyedText:
     """Reads what `keyed_text(state, dom, parent, key, cursor, text)` at `function` calls:
-    text_node(text, dom, node) for the text node of its key, insert_child(dom, parent,
-    node, before) with the node that returned, and discard_child(dom, parent, node,
-    borrowed) with the node and the flag its state held for the key."""
-    state, dom, parent, key = (
+    text_node(text, dom, node) for the text node of its key, place(dom, parent, node,
+    cursor) with the node that returned and its own cursor, and discard_child(dom, parent,
+    node, borrowed) with the node and the flag its state held for the key."""
+    state, dom, parent, key, cursor = (
         Entry("rdi"),
         Entry("rsi"),
         [Entry("rdx"), Entry("rcx")],
         Entry("r8"),
+        Entry("r9"),
     )
     calls = slot_calls(function_events(image, function))
     on_parent = [
@@ -672,25 +674,57 @@ def analyse_keyed_text(image: Image, function: int) -> KeyedText:
             and borrowed.source.index == key
         )
 
-    inserts = {call.slot for call in on_parent if made(call)}
+    places = {
+        call.slot for call in on_parent if made(call) and call.arguments["r9"] == cursor
+    }
     text_nodes = {maker.target for call in on_parent if (maker := made(call))}
     discards = {call.target for call in on_parent if kept(call)}
-    if len(inserts) != 1 or len(text_nodes) != 1 or len(discards) != 1:
+    if len(places) != 1 or len(text_nodes) != 1 or len(discards) != 1:
         raise LocateError(
-            f"keyed-text function at {function:#x} places its node through "
-            f"{len(inserts)} GOT slots, gets it from {len(text_nodes)} functions and "
+            f"keyed-text function at {function:#x} places its node at its cursor through "
+            f"{len(places)} GOT slots, gets it from {len(text_nodes)} functions and "
             f"discards the node it held through {len(discards)}, want 1 each"
         )
-    (insert_child_slot,) = inserts
+    (place_slot,) = places
     (text_node,) = text_nodes
     (discard_child,) = discards
-    for target in (text_node, discard_child):
-        if target is None or not image.is_code(target):
-            raise LocateError(
-                f"keyed-text function at {function:#x} calls through a GOT slot that "
-                f"does not hold a function"
-            )
-    return KeyedText(insert_child_slot, discard_child, text_node)
+    if (
+        place_slot is None
+        or text_node is None
+        or discard_child is None
+        or not image.is_code(text_node)
+        or not image.is_code(discard_child)
+    ):
+        raise LocateError(
+            f"keyed-text function at {function:#x} calls through a GOT slot that "
+            f"does not hold a function"
+        )
+    return KeyedText(place_slot, discard_child, text_node)
+
+
+def analyse_place(image: Image, slot: int) -> int:
+    """Reads what `place(dom, parent, node, cursor)` in the GOT slot `slot` does: it puts
+    the node under its parent with insert_child(dom, parent, node, before) unless the node
+    stands at the cursor already, and advances the cursor. Returns the GOT slot it calls
+    insert_child through."""
+    function = image.slot_target(slot)
+    if function is None or not image.is_code(function):
+        raise LocateError(f"GOT slot {slot:#x} does not hold a function")
+    insert_child_slot = forwarding_slot(image, function)
+    if not any(
+        isinstance(event, Access)
+        and event.written
+        and event.memory == Memory(Entry("r9"), 0)
+        and event.size == 8
+        for event in function_events(image, function)
+    ):
+        raise LocateError(
+            f"place function at {function:#x} does not advance its cursor"
+        )
+    target = image.slot_target(insert_child_slot)
+    if target is None or not image.is_code(target):
+        raise LocateError(f"GOT slot {insert_child_slot:#x} does not hold a function")
+    return insert_child_slot
 
 
 def forwarding_slot(image: Image, function: int) -> int:
@@ -787,18 +821,18 @@ def calls_slot(image: Image, function: int, slot: int, hops: int) -> bool:
 
 
 def check_text_path(
-    image: Image, function: int, name: str, insert_child_slot: int, set_text_slot: int
+    image: Image, function: int, name: str, place_slots: set[int], set_text_slot: int
 ) -> None:
     """Checks that the keyed-text function a message class uses sets its text through the
     set-text slot, itself or in a function it hands the DOM or one that function calls, and
-    places the text node in its parent through the insert-child slot: the two calls the
-    hook stands in front of."""
+    places the text node in its parent through one of `place_slots`, the insert-child slot
+    or the place slot that leads to it: the two calls the hook stands in front of."""
     dom, parent = Entry("rsi"), [Entry("rdx"), Entry("rcx")]
     calls = [
         event for event in function_events(image, function) if isinstance(event, Call)
     ]
     if not any(
-        call.slot == insert_child_slot
+        call.slot in place_slots
         and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
         for call in calls
     ):
@@ -821,15 +855,13 @@ def check_text_path(
         )
 
 
-def analyse_keyed_span(
-    image: Image, function: int, insert_child_slot: int
-) -> KeyedSpan:
+def analyse_keyed_span(image: Image, function: int, place_slot: int) -> KeyedSpan:
     """Reads what `keyed_span(made, state, dom, parent, key, cursor)` at `function` does.
 
-    It must place a node under its parent with insert_child, report that node's id in the
-    first two words of `made` and whether it is fresh in the byte after, advance the cursor
-    and reach into its state only by key. Before it looks a node up it compares the node's
-    index with the length of the DOM's slab, which gives that field's offset."""
+    It must place a node under its parent at its cursor with place, report that node's id
+    in the first two words of `made` and whether it is fresh in the byte after, and reach
+    into its state only by key. Before it looks a node up it compares the node's index with
+    the length of the DOM's slab, which gives that field's offset."""
     made, state, dom, parent, key, cursor = (
         Entry("rdi"),
         Entry("rsi"),
@@ -842,7 +874,7 @@ def analyse_keyed_span(
     inserts = [
         call
         for call in slot_calls(events)
-        if call.slot == insert_child_slot
+        if call.slot == place_slot
         and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
     ]
     if len(inserts) != 1:
@@ -867,12 +899,9 @@ def analyse_keyed_span(
             f"keyed-span function at {function:#x} does not report the node it places "
             f"as (generation, index, fresh)"
         )
-    if not any(
-        event.written and event.memory == Memory(cursor, 0) and event.size == 8
-        for event in accesses
-    ):
+    if inserts[0].arguments["r9"] != cursor:
         raise LocateError(
-            f"keyed-span function at {function:#x} does not advance its cursor"
+            f"keyed-span function at {function:#x} does not place its node at its cursor"
         )
     used = [event for event in accesses if event.memory.base == state]
     if not used or any(event.memory.index not in (None, key) for event in used):
@@ -943,11 +972,16 @@ def locate(image: Image) -> Layout:
         )
     (keyed_text,) = keyed_texts[SPAN_CLASS]
     text = analyse_keyed_text(image, keyed_text)
+    insert_child_slot = analyse_place(image, text.place_slot)
     node = analyse_text_node(image, text.text_node)
     for name, functions in keyed_texts.items():
         for function in sorted(functions):
             check_text_path(
-                image, function, name, text.insert_child_slot, node.set_text_slot
+                image,
+                function,
+                name,
+                {text.place_slot, insert_child_slot},
+                node.set_text_slot,
             )
 
     keyed_spans = {element_maker(image, site, call) for site, call in uses[SPAN_CLASS]}
@@ -956,11 +990,11 @@ def locate(image: Image) -> Layout:
             f"`{SPAN_CLASS}` elements are made by {len(keyed_spans)} functions, want 1"
         )
     (keyed_span,) = keyed_spans
-    span = analyse_keyed_span(image, keyed_span, text.insert_child_slot)
+    span = analyse_keyed_span(image, keyed_span, text.place_slot)
     return Layout(
         set_class_slot=set_class_slot,
         set_text_slot=node.set_text_slot,
-        insert_child_slot=text.insert_child_slot,
+        insert_child_slot=insert_child_slot,
         discard_child=text.discard_child,
         text_node=text.text_node,
         keyed_span=keyed_span,

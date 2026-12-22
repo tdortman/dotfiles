@@ -1,6 +1,7 @@
 {
   lib,
   stdenv,
+  fetchurl,
   autoPatchelfHook,
   bubblewrap,
   desktop-file-utils,
@@ -25,7 +26,6 @@
   perl,
   pipewire,
   python3,
-  requireFile,
   vulkan-loader,
   wayland,
   webkitgtk_4_1,
@@ -34,6 +34,10 @@
 }:
 
 let
+  # The build service's ID of the pinned release, which the download URL
+  # carries. It can publish a version more than once.
+  build = "20261220-234644-5803524";
+
   # What each patch adds, as a check that Tern passes with the patch and fails
   # without it.
   checks = {
@@ -45,12 +49,11 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "0.9.60";
+  version = "1.0.1";
 
-  src = requireFile {
-    url = "https://build.stencil.so/tern";
-    hash = "sha256-Jzs1ZJH9xisy/3FwinHS3EpyoiSDLVa58CcD3A0+pVM=";
-    name = "Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
+  src = fetchurl {
+    url = "https://build.stencil.so/d/tern/${build}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
+    hash = "sha256-qfRVenGzHYBBJRl0kqe/fIhLm3tZ7EF+lfrjcYFf23E=";
   };
 
   nativeBuildInputs = [
@@ -253,7 +256,7 @@ stdenv.mkDerivation (finalAttrs: {
   meta = {
     description = "GPU-accelerated terminal emulator";
     homepage = "https://build.stencil.so/tern";
-    license = lib.licenses.unfree;
+    license = lib.licenses.mit;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
     platforms = [ "x86_64-linux" ];
     mainProgram = "tern";
