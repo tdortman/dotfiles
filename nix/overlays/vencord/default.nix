@@ -2,33 +2,34 @@ _:
 
 final: prev: {
   vencord = final.master.vencord.overrideAttrs (
-    finalAttrs: _: {
-      version = "1.15.22";
+    finalAttrs: prevAttrs: {
+      version = "1.15.23";
 
       src = prev.fetchFromGitHub {
         owner = "Vendicated";
         repo = "Vencord";
         tag = "v${finalAttrs.version}";
-        hash = "sha256-cpMJLNVFCONAGSRxY7Mq5SLnvzD0pLl4GzqRwunR/ek=";
+        hash = "sha256-u4g3J+6Vkg1vywy0qDB98pjQSIYHb4l9XMlrLAjy8Do=";
       };
 
-      # nixpkgs' @types/react pin is upstream since 1.15.16
-      patches = [ ];
-
-      pnpmDeps = prev.fetchPnpmDeps {
-        inherit (finalAttrs)
-          patches
-          pname
-          postPatch
-          src
-          ;
-
-        fetcherVersion = 4;
-        hash = "sha256-/BoLLeKsftWv1bjWuND8967YGhqWEaCZZU6z/oa+0oM=";
-        pnpm = final.master.pnpm_11;
+      # nixpkgs' fetcher follows the src above with the pnpm it builds with.
+      # Only the patch and the hash differ.
+      pnpmDeps = prevAttrs.pnpmDeps.overrideAttrs {
+        inherit (finalAttrs) postPatch;
+        outputHash = "sha256-KCUpJwvVGvNsPKuIyDbv00mByOezZtI0CMVdfNUORB4=";
       };
 
-      postPatch = "";
+      # pnpm reads `:peer` override selectors from 12.17.0 on, and nixpkgs'
+      # pnpm_12 is older and refuses the workspace over this one.
+      postPatch =
+        assert prev.lib.assertMsg (prev.lib.versionOlder final.master.pnpm_12.version "12.17.0")
+          "vencord: nixpkgs' pnpm_12 reads `:peer` override selectors now, so remove the postPatch that strips the override";
+        ''
+          substituteInPlace pnpm-workspace.yaml \
+            --replace-fail $'overrides:\n    "eslint:peer": "-"\n' ""
+          substituteInPlace pnpm-lock.yaml \
+            --replace-fail $'overrides:\n  eslint:peer: \'-\'\n\n' ""
+        '';
 
       preBuild = ''
         mkdir -p src/userplugins
