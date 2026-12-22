@@ -59,8 +59,13 @@ in
 
   config = lib.mkIf cfg.enable {
     home = {
-      # A Tern release that breaks one of the plugins fails the home's build.
-      extraDependencies = [ pkgs.custom.tern-plugin-checks ];
+      # A Tern release that breaks one of the plugins fails the home's build, and so does an
+      # agy-account that no longer rotates the accounts of Tern's Antigravity agents.
+      extraDependencies = [
+        pkgs.custom.agy-account-checks
+        pkgs.custom.tern-plugin-checks
+      ];
+
       packages = [ tern-terminal ];
     };
 

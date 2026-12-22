@@ -97,21 +97,29 @@
         "name": "Antigravity (shim)",
         "command": "/home/tim/.local/bin/tern-agy-acp",
         "args": [
+          "/home/tim/.local/bin/agy-account",
+          "run",
           "agy",
           "acp"
         ],
-        "env": {}
+        "env": {
+          "AGY_ACP_MODEL": "Orchestrator (Neon)"
+        }
       },
       {
         "id": "unsafe-agy",
         "name": "Antigravity (unsafe)",
         "command": "/home/tim/.local/bin/tern-agy-acp",
         "args": [
+          "/home/tim/.local/bin/agy-account",
+          "run",
           "unsafe-agy",
           "acp",
           "--dangerously-skip-permissions"
         ],
-        "env": {}
+        "env": {
+          "AGY_ACP_MODEL": "Orchestrator (Neon)"
+        }
       },
       {
         "id": "vibe",

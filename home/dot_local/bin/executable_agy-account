@@ -1,0 +1,607 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["typer"]
+#
+# [tool.ty.project-manager]
+# script = "uv"
+# ///
+
+"""Keep several Google accounts signed in to the Antigravity CLI and move to the next when one runs out.
+
+`agy` holds one Google login. While `SSH_TTY` is set it keeps that login in a token file under
+`~/.gemini` instead of the system keyring, so the login of an `agy` process is whichever account's
+token is in that file when the process starts. `login` signs an account in and stores its token;
+`run` starts `agy acp` on the first stored account that has quota left and stands between it and the
+ACP client. A turn that ends on a quota error marks its account as exhausted for an hour, and the
+prompt is sent again to an `agy acp` started on the next account, with the client's sessions resumed
+in it. All accounts share the one `~/.gemini`: settings, rules, MCP servers and conversations.
+An MCP server that signs in with OAuth has one login for all of them, kept beside that token
+file; `mcp` signs in to it again when that login ran out.
+
+`agy acp` opens every new session on its default model and ignores the `model` saved in
+`settings.json`, so `run` opens new sessions on the model named in `AGY_ACP_MODEL` (a name or id
+of agy's `model` option, such as `Orchestrator (Neon)`). The client may still switch away from it.
+"""
+
+import base64
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import IO, Annotated
+
+import typer
+
+STORE = (
+    Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    / "agy-accounts"
+)
+MODEL = os.environ.get("AGY_ACP_MODEL")
+ACTIVE = Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+MCP = ACTIVE.with_name("mcp_oauth_tokens.json")
+# Where agy has an MCP server send the browser, to show the code to paste.
+CALLBACK = "https://antigravity.google/oauth-callback"
+FILE_AUTH = {"SSH_TTY": "agy-account"}
+# shortcut: an account is tried again an hour after a quota error, whichever limit it hit; read the
+# reset time from `/usage` if probing an account whose weekly limit is used up gets in the way.
+COOLDOWN = 3600
+QUOTA = re.compile(
+    r"RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|\bcode 429\b|quota (?:limit )?reached|exhausted your quota",
+    re.IGNORECASE,
+)
+OPENING = ("session/new", "session/load", "session/resume", "session/fork")
+SETTINGS = ("session/set_model", "session/set_mode", "session/set_config_option")
+
+
+@contextlib.contextmanager
+def locked():
+    STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(STORE / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def load() -> dict:
+    try:
+        return json.loads((STORE / "state.json").read_text())
+    except FileNotFoundError:
+        return {"order": [], "exhausted": {}}
+
+
+def write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".agy-account")
+    with open(
+        os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
+    ) as file:
+        file.write(data)
+    temporary.replace(path)
+
+
+def save(state: dict) -> None:
+    write(STORE / "state.json", json.dumps(state, indent=2).encode())
+
+
+def token(email: str) -> Path:
+    return STORE / f"{email}.json"
+
+
+def account(path: Path) -> str | None:
+    """The account a token file signs in, or None when it holds no login that can be refreshed."""
+    try:
+        login = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    email = login.get("id_token_email") if isinstance(login, dict) else None
+    grant = login.get("token") if isinstance(login, dict) else None
+    if (
+        not isinstance(email, str)
+        or Path(email).name != email
+        or not isinstance(grant, dict)
+    ):
+        return None
+    return email if grant.get("refresh_token") else None
+
+
+def keep(state: dict) -> str | None:
+    """Stores the token of the signed-in account as agy last refreshed it, and names that account."""
+    current = account(ACTIVE)
+    if current is not None and current in state["order"]:
+        write(token(current), ACTIVE.read_bytes())
+    return current
+
+
+def activate(state: dict, email: str) -> None:
+    """Makes an account the login of the next `agy` to start."""
+    if keep(state) != email:
+        write(ACTIVE, token(email).read_bytes())
+
+
+def pick(state: dict, exclude=()) -> str | None:
+    """The first account with quota left, else the one whose quota comes back first."""
+    now, marks = time.time(), state["exhausted"]
+    rest = [email for email in state["order"] if email not in exclude]
+    return min(rest, key=lambda email: max(marks.get(email, 0), now), default=None)
+
+
+def mark(email: str) -> None:
+    with locked():
+        state, now = load(), time.time()
+        state["exhausted"] = {
+            other: until for other, until in state["exhausted"].items() if until > now
+        }
+        state["exhausted"][email] = now + COOLDOWN
+        save(state)
+
+
+def parse(line: bytes) -> dict:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return {}
+    return message if isinstance(message, dict) else {}
+
+
+def session_of(params) -> str | None:
+    session = params.get("sessionId") if isinstance(params, dict) else None
+    return session if isinstance(session, str) else None
+
+
+def encode(message: dict) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
+
+
+class Proxy:
+    def __init__(self, command: list[str], email: str):
+        self.command = command
+        self.lock = threading.RLock()
+        self.bound = ""  # account the child is signed in to
+        self.initialize = None  # params of the client's initialize
+        self.opening = {}  # id of an unanswered request that opens a session -> its params
+        self.sessions = {}  # session -> {"open": params that resume it, "settings": {key: (method, params)}}
+        self.turns = {}  # id of a prompt sent to the child -> the turn
+        self.text = {}  # session -> what the agent said in its current turn
+        self.serial = 0
+        self.held = {}  # id of a request moving a new session to MODEL -> the client's answer opening it
+        self.early = {}  # session whose opening answer is held -> what agy said about it meanwhile
+        self.launch(email)
+
+    def request(self, method: str, params: dict) -> str:
+        self.serial += 1
+        request = f"agy-account-{self.serial}"
+        self.to_child(encode({"id": request, "method": method, "params": params}))
+        return request
+
+    def to_child(self, line: bytes) -> None:
+        # A child that exited ends the proxy from the thread reading it.
+        with contextlib.suppress(OSError):
+            self.stdin.write(line)
+            self.stdin.flush()
+
+    def to_client(self, line: bytes) -> None:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+
+    def launch(self, email: str) -> None:
+        with locked():
+            activate(load(), email)
+        self.bound = email
+        child = subprocess.Popen(
+            self.command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env={**os.environ, **FILE_AUTH},
+        )
+        assert child.stdin and child.stdout  # both are pipes
+        self.child, self.stdin, self.stdout = child, child.stdin, child.stdout
+
+    def pump(self, child: subprocess.Popen, stdout: IO[bytes]) -> None:
+        for line in stdout:
+            with self.lock:
+                if child is self.child:
+                    self.from_child(line)
+        with self.lock:
+            if child is self.child:
+                sys.stdout.flush()
+                os._exit(child.wait())
+
+    def switch(self, email: str) -> dict | None:
+        """Replaces the child with one signed in to an account and resumes the client's sessions in it.
+
+        Returns the error of a session the new child could not resume.
+        """
+        self.stdin.close()
+        try:
+            self.child.wait(5)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+        self.launch(email)
+        child, stdout = self.child, self.stdout
+        calls = [] if self.initialize is None else [("initialize", self.initialize)]
+        for session, entry in self.sessions.items():
+            calls.append(("session/resume", {"sessionId": session, **entry["open"]}))
+            calls += entry["settings"].values()
+        try:
+            for method, params in calls:
+                request, reply = self.request(method, params), None
+                for line in stdout:
+                    message = parse(line)
+                    if message.get("id") == request and "method" not in message:
+                        reply = message
+                        break
+                    self.from_child(line)
+                if reply is None:
+                    return {"code": -32603, "message": "agy exited"}
+                # A model or mode the account lacks leaves the session on the account's default.
+                if method == "session/resume" and "error" in reply:
+                    return reply["error"]
+        finally:
+            threading.Thread(
+                target=self.pump, args=(child, stdout), daemon=True
+            ).start()
+        return None
+
+    def dispatch(self, turn: dict) -> None:
+        """Sends a prompt to the first account that can take it, or answers it with why none could."""
+        while True:
+            with locked():
+                want = pick(load(), turn["tried"])
+            if want == self.bound:
+                break
+            # Replacing the child would lose the other turns it is running and the sessions it is opening.
+            if want is None or self.turns or self.held:
+                if turn["failure"]:
+                    self.to_client(turn["failure"])
+                    return
+                break
+            error = self.switch(want)
+            if error is None:
+                if turn["notes"]:
+                    note = "\n\n> {}, continuing on {}.\n\n".format(
+                        "; ".join(turn["notes"]), want
+                    )
+                    update = {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": note},
+                    }
+                    params = {"sessionId": session_of(turn["params"]), "update": update}
+                    self.to_client(
+                        encode({"method": "session/update", "params": params})
+                    )
+                break
+            mark(want)
+            turn["tried"].add(want)
+            turn["notes"].append(
+                "{} could not resume the session ({})".format(
+                    want, error.get("message")
+                )
+            )
+            turn["failure"] = turn["failure"] or encode(
+                {"id": turn["id"], "error": error}
+            )
+        self.text[session_of(turn["params"])] = ""
+        self.turns[self.request("session/prompt", turn["params"])] = turn
+
+    def from_client(self, line: bytes) -> None:
+        message = parse(line)
+        method, params = message.get("method"), message.get("params")
+        if isinstance(params, dict):
+            entry = self.sessions.get(session_of(params))
+            if method == "initialize":
+                self.initialize = params
+            elif method in OPENING and "id" in message:
+                self.opening[message["id"]] = params
+            elif method in SETTINGS and entry:
+                entry["settings"][method, str(params.get("configId"))] = (
+                    method,
+                    params,
+                )
+            elif method == "session/close":
+                self.sessions.pop(session_of(params), None)
+            elif method == "session/prompt" and "id" in message:
+                self.dispatch(
+                    {
+                        "id": message["id"],
+                        "params": params,
+                        "tried": set(),
+                        "notes": [],
+                        "failure": None,
+                    }
+                )
+                return
+        self.to_child(line)
+
+    def from_child(self, line: bytes) -> None:
+        message = parse(line)
+        request, params = message.get("id"), message.get("params")
+        if "method" in message and session_of(params) in self.early:
+            self.early[session_of(params)].append(line)
+            return
+        if "method" not in message and isinstance(request, (str, int)):
+            if request in self.opening:
+                opened, result = self.opening.pop(request), message.get("result")
+                session = isinstance(result, dict) and (
+                    result.get("sessionId") or opened.get("sessionId")
+                )
+                if isinstance(session, str):
+                    resume = {
+                        key: opened[key]
+                        for key in ("cwd", "mcpServers", "additionalDirectories")
+                        if key in opened
+                    }
+                    self.sessions.setdefault(session, {"settings": {}})["open"] = resume
+                    # Only session/new opens a session it does not name. Its answer waits until the session runs
+                    # on MODEL, so the client sees that model and sends no prompt to agy's default.
+                    if MODEL and "sessionId" not in opened:
+                        choice = {
+                            "sessionId": session,
+                            "configId": "model",
+                            "value": MODEL,
+                        }
+                        self.sessions[session]["settings"][
+                            "session/set_config_option", "model"
+                        ] = (
+                            "session/set_config_option",
+                            choice,
+                        )
+                        self.held[self.request("session/set_config_option", choice)] = (
+                            message
+                        )
+                        self.early[session] = []
+                        return
+            elif request in self.held:
+                answer = self.held.pop(request)
+                session, result = answer["result"]["sessionId"], message.get("result")
+                if isinstance(result, dict) and "configOptions" in result:
+                    answer["result"]["configOptions"] = result["configOptions"]
+                else:
+                    self.sessions[session]["settings"].pop(
+                        ("session/set_config_option", "model"), None
+                    )
+                    error = json.dumps(message.get("error"))
+                    print(
+                        f"agy-account: {session} stays on agy's default model: {error}",
+                        file=sys.stderr,
+                    )
+                self.to_client(encode(answer))
+                for early in self.early.pop(session):
+                    self.to_client(early)
+                return
+            elif request in self.turns:
+                turn = self.turns.pop(request)
+                message["id"] = turn["id"]
+                line = json.dumps(message).encode() + b"\n"
+                if self.out_of_quota(message, session_of(turn["params"])):
+                    mark(self.bound)
+                    turn["tried"].add(self.bound)
+                    turn["notes"].append(f"{self.bound} is out of quota")
+                    turn["failure"] = line
+                    self.dispatch(turn)
+                    return
+        elif message.get("method") == "session/update":
+            update = params.get("update") if isinstance(params, dict) else None
+            if (
+                isinstance(update, dict)
+                and update.get("sessionUpdate") == "agent_message_chunk"
+                and isinstance(content := update.get("content"), dict)
+            ):
+                session = session_of(params)
+                self.text[session] = self.text.get(session, "") + str(
+                    content.get("text") or ""
+                )
+        self.to_client(line)
+
+    def out_of_quota(self, message: dict, session) -> bool:
+        # agy ends a turn it could not finish on a line that starts with a warning sign and gives the reason.
+        if "error" in message:
+            reason = json.dumps(message["error"])
+        else:
+            lines = self.text.get(session, "").rstrip().splitlines()
+            reason = (
+                lines[-1] if lines and lines[-1].lstrip().startswith("\u26a0") else ""
+            )
+        return bool(QUOTA.search(reason))
+
+    def serve(self) -> int:
+        threading.Thread(
+            target=self.pump, args=(self.child, self.stdout), daemon=True
+        ).start()
+        for line in sys.stdin.buffer:
+            with self.lock:
+                self.from_client(line)
+        with self.lock:
+            child = self.child
+            self.stdin.close()
+        return child.wait()
+
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+
+
+def fail(message: str) -> typer.Exit:
+    typer.echo(f"agy-account: {message}", err=True)
+    return typer.Exit(1)
+
+
+@app.command()
+def login() -> None:
+    """Sign a Google account in and store it after the accounts already stored."""
+    with locked():
+        keep(load())
+    code = subprocess.call(["agy", "acp", "--login"], env={**os.environ, **FILE_AUTH})
+    if code:
+        raise typer.Exit(code)
+    with locked():
+        email = account(ACTIVE)
+        if email is None:
+            raise fail(f"agy left no login in {ACTIVE}")
+        state = load()
+        write(token(email), ACTIVE.read_bytes())
+        if email not in state["order"]:
+            state["order"].append(email)
+        save(state)
+    typer.echo(f"agy-account: stored {email}")
+
+
+@app.command("list")
+def list_accounts() -> None:
+    """List the stored accounts in the order they are used; `*` marks the one the next prompt goes to."""
+    with locked():
+        state = load()
+    now, chosen = time.time(), pick(state)
+    for email in state["order"]:
+        until = state["exhausted"].get(email, 0)
+        note = (
+            time.strftime("  out of quota, tried again at %H:%M", time.localtime(until))
+            if until > now
+            else ""
+        )
+        typer.echo(f"{'*' if email == chosen else ' '} {email}{note}")
+
+
+@app.command()
+def order(
+    emails: Annotated[
+        list[str], typer.Argument(help="Every stored account, first to use first.")
+    ],
+) -> None:
+    """Set the order the accounts are used in."""
+    with locked():
+        state = load()
+        if sorted(emails) != sorted(state["order"]):
+            raise fail("name every stored account once: " + " ".join(state["order"]))
+        state["order"] = emails
+        save(state)
+
+
+@app.command()
+def remove(email: str) -> None:
+    """Forget a stored account."""
+    with locked():
+        state = load()
+        if email not in state["order"]:
+            raise fail(f"no stored account {email}")
+        state["order"].remove(email)
+        state["exhausted"].pop(email, None)
+        save(state)
+        token(email).unlink()
+        if account(ACTIVE) == email:
+            ACTIVE.unlink()
+
+
+def fetch(url: str, form: dict | None = None) -> dict:
+    data = urllib.parse.urlencode(form).encode() if form else None
+    request = urllib.request.Request(url, data, {"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        said = error.read().decode(errors="replace")[:300]
+        raise fail(f"{url} answered {error.code}: {said}") from error
+    except (OSError, ValueError) as error:
+        raise fail(f"{url} gave no answer: {error}") from error
+
+
+@app.command()
+def mcp(
+    server: Annotated[
+        str,
+        typer.Argument(help="Part of the server's URL, when several are signed in."),
+    ] = "",
+) -> None:
+    """Sign in again to an MCP server whose login ran out; the login serves every account."""
+    stored = json.loads(MCP.read_text()) if MCP.exists() else {}
+    urls = [url for url in stored if server in url]
+    if len(urls) != 1:
+        # shortcut: agy registers a client with a server on the first sign-in, which this reuses; do
+        # that here too if a first sign-in through `/mcp` in `SSH_TTY=agy-account agy` gets in the way.
+        known = (
+            ", ".join(stored)
+            or "none; sign in once with /mcp in `SSH_TTY=agy-account agy`"
+        )
+        raise fail(f"{len(urls)} stored MCP logins match {server!r}: {known}")
+    url = urls[0]
+    entry, place = stored[url], urllib.parse.urlsplit(url)
+    resource = fetch(
+        f"{place.scheme}://{place.netloc}/.well-known/oauth-protected-resource{place.path}"
+    )
+    issuer = urllib.parse.urlsplit(resource["authorization_servers"][0])
+    authorize = fetch(
+        f"{issuer.scheme}://{issuer.netloc}/.well-known/oauth-authorization-server{issuer.path.rstrip('/')}"
+    )["authorization_endpoint"]
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    client = {
+        "client_id": entry["client_id"],
+        "redirect_uri": CALLBACK,
+        "resource": url,
+    }
+    link = f"{authorize}?" + urllib.parse.urlencode(
+        {
+            **client,
+            "response_type": "code",
+            "state": secrets.token_urlsafe(16),
+            "code_challenge": challenge.rstrip(b"=").decode(),
+            "code_challenge_method": "S256",
+        }
+    )
+    typer.echo(f"Sign in at:\n{link}")
+    webbrowser.open(link)
+    code = typer.prompt("Authorization code").strip()
+    answer = fetch(
+        entry["token_url"],
+        {
+            **client,
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+        },
+    )
+    kept = ("access_token", "token_type", "refresh_token", "expires_in")
+    entry["token"] = {key: answer[key] for key in kept if key in answer}
+    if "expires_in" in answer:
+        expiry = datetime.datetime.now().astimezone() + datetime.timedelta(
+            seconds=answer["expires_in"]
+        )
+        entry["token"]["expiry"] = expiry.isoformat()
+    # agy may have refreshed another login while the browser was open.
+    write(
+        MCP, json.dumps({**json.loads(MCP.read_text()), url: entry}, indent=2).encode()
+    )
+    typer.echo(f"agy-account: signed in to {url}")
+
+
+@app.command(
+    context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False}
+)
+def run(
+    command: Annotated[
+        list[str], typer.Argument(help="The ACP agent to run: `agy acp` and its flags.")
+    ],
+) -> None:
+    """Run `agy acp` on a stored account and move its sessions to the next account when one runs out of quota."""
+    with locked():
+        email = pick(load())
+    if email is None:
+        # No stored account: agy keeps the login it has in the keyring.
+        # shortcut: AGY_ACP_MODEL is not applied here; proxy this case too if it is ever used.
+        os.execvp(command[0], command)
+    raise typer.Exit(Proxy(command, email).serve())
+
+
+if __name__ == "__main__":
+    app()
