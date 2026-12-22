@@ -78,7 +78,8 @@
   "agents": {
     "auto_acp": true,
     "keep_tui": [
-      "agy"
+      "agy",
+      "vibe"
     ],
     "custom": [
       {
@@ -111,8 +112,8 @@
         }
       },
       {
-        "id": "vibe",
-        "name": "Mistral Vibe",
+        "id": "sandboxed-vibe",
+        "name": "Mistral Vibe (sandboxed)",
         "command": "vibe-acp",
         "args": [],
         "env": {
@@ -137,6 +138,7 @@
       "agy-shim",
       "unsafe-agy",
       "vibe",
+      "sandboxed-vibe",
       "unsafe-vibe"
     ],
     "summon_needs_attention": true
