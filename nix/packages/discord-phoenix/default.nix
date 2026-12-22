@@ -111,8 +111,8 @@ let
       pango
     ]
   );
-  upstreamHash = "sha256-n2HrJ7Zlss2yLXfChvYgQcGmA6N7Z4Vl5R6djZXx4UE=";
-  upstreamVersion = "2.0.101991";
+  upstreamHash = "sha256-fXfDs5P2GUH5KkLZlkWxnEO3BdRQd2Vw7HzgqCXeY2Q=";
+  upstreamVersion = "2.0.102043";
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "discord-phoenix";
