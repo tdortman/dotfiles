@@ -7,16 +7,16 @@
   artifacts ? {
     aarch64-linux = {
       url = "https://pkgs.fluxer.com/desktop/stable/linux/arm64/Fluxer-${version}-linux-arm64.AppImage";
-      hash = "sha256-8iaBpBlI+Rjkk8nAmb/ymr60qOqrwzQweq3y50+K+vY=";
+      hash = "sha256-1/itOzwWiaFvLCCXixsBz4OW2hdnmyqIHwP5H/JoQmc=";
     };
 
     x86_64-linux = {
       url = "https://pkgs.fluxer.com/desktop/stable/linux/x64/Fluxer-${version}-linux-x86_64.AppImage";
-      hash = "sha256-/0U+t5iR0j08KxW6Aw9uZ1LoHj13bxxK16EZ1Z2xFSo=";
+      hash = "sha256-VfaZ9Urv5z5HC4zkFD7vcu0D6Vc2jbFfbfhrYrh2YG0=";
     };
   },
   middleClickScroll ? true,
-  version ? "2026.1219.40327",
+  version ? "2026.1221.210856",
 }:
 
 let
