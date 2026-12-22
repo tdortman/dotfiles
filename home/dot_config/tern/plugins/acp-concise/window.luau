@@ -130,3 +130,25 @@ tern.command({
 })
 
 apply()
+
+-- tern-agy-acp links the subagent a reply names to this address, the subagent's name after it.
+local subagent = "https://subagent.invalid/"
+
+tern.route.link(function(link, cx)
+	if string.sub(link.url, 1, #subagent) ~= subagent then
+		return nil
+	end
+	local name = string.gsub(string.sub(link.url, #subagent + 1), "%%(%x%x)", function(hex)
+		return string.char(tonumber(hex, 16))
+	end)
+	local chat = cx.session:surface(link.pane, { root = "dock", depth = 0 })
+	if type(chat) ~= "table" then
+		return nil
+	end
+	-- The composer of an ACP chat opens the subagent of that name, as its tray does.
+	cx.session:event(
+		link.pane,
+		{ ev = "action", sf = chat.surface.id, id = "dock.composer.editor", act = "focus:" .. name }
+	)
+	return { handled = true }
+end)

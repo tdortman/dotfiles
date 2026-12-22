@@ -15,11 +15,16 @@ let
     name = "tern-plugins";
     path = inputs.self + /home/dot_config/tern/plugins;
   };
+  shim = builtins.path {
+    name = "tern-agy-acp";
+    path = inputs.self + /home/dot_local/bin/executable_tern-agy-acp;
+  };
 in
 
 # Each check in checks/ drives a headless Tern that loads the plugins of
 # home/dot_config/tern/plugins and the Material icon plugins as a window does,
-# and fails this build when a plugin no longer does what its check looks for.
+# and fails this build when a plugin, or the shim Antigravity runs behind, no
+# longer does what its check looks for.
 runCommand "tern-plugin-checks"
   {
     nativeBuildInputs = [
@@ -39,7 +44,7 @@ runCommand "tern-plugin-checks"
     cp -r ${plugins}/* ${custom.tern-material-icons}/* plugins/
 
     for check in ${./.}/checks/*.sh; do
-      bash $check ${lib.getExe custom.tern} plugins
+      bash $check ${lib.getExe custom.tern} plugins ${shim}
     done
 
     touch $out

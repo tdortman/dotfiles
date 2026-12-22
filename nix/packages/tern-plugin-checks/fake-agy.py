@@ -1,0 +1,219 @@
+"""A stand-in for `agy acp` whose turn starts two subagents, lists them and kills one.
+
+Like Antigravity CLI 1.6.1 it sends only the calls themselves over ACP and keeps the rest
+under ~/.gemini/antigravity-cli: the message that started each subagent, the transcript of
+its work, the subagents of the session, and in conversation_summaries.db whether each runs
+and whether it was killed. The Reporter is done; the Sleeper runs on a model of its own
+until the turn kills it, which its transcript never mentions. The reply names the Sleeper
+as a model does, by the start of its id, in two chunks that cut the id in half.
+
+The session also has two subagents from before, as one that agy resumes does: the Watcher
+still runs and the Old one was killed. The turn names the Watcher before it calls anything.
+"""
+
+import json
+import pathlib
+import sqlite3
+import sys
+import time
+
+HOME = pathlib.Path.home() / ".gemini" / "antigravity-cli"
+SESSION = "00000000-0000-4000-8000-000000000001"
+REPORTER = "1e9042a7-0000-4000-8000-000000000002"
+SLEEPER = "5c1eeb3d-0000-4000-8000-000000000003"
+WATCHER = "9a0d51c7-0000-4000-8000-000000000004"
+OLD = "0b5e7a11-0000-4000-8000-000000000005"
+MODELS = {
+    "gemini-4-carbon-low": "Gemini Carbon (Low)",
+    "gemini-4-carbon-medium": "Gemini Carbon (Medium)",
+}
+
+
+def generated(conversation):
+    return HOME / "brain" / conversation / ".system_generated"
+
+
+def register(conversation, role, state):
+    path = generated(SESSION) / "subagents" / (conversation + ".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = {"typeName": "self", "role": role}
+    path.write_text(
+        json.dumps(
+            {
+                "conversationId": conversation,
+                "state": state,
+                "subagentDescriptor": descriptor,
+            }
+        )
+    )
+
+
+def subagent(conversation, role, prompt, status, rows):
+    for folder in ("messages", "logs/chunks/transcript_full"):
+        (generated(conversation) / folder).mkdir(parents=True)
+    message = {
+        "id": "start-" + role,
+        "sender": SESSION,
+        "recipient": conversation,
+        "content": prompt,
+    }
+    message["timestamp"] = f"2026-01-01T00:00:00.{conversation[-1]}Z"
+    (generated(conversation) / "messages" / "start.json").write_text(
+        json.dumps(message)
+    )
+    transcript = (
+        generated(conversation)
+        / "logs"
+        / "chunks"
+        / "transcript_full"
+        / "00000000.jsonl"
+    )
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    register(conversation, role, "SUBAGENT_STATE_ALIVE")
+    summaries.execute(
+        "INSERT INTO conversation_summaries VALUES (?, ?, 0, 0)", (conversation, status)
+    )
+    summaries.commit()
+
+
+def response(model, **fields):
+    return {
+        "type": "PLANNER_RESPONSE",
+        "source": "MODEL",
+        "status": "DONE",
+        "step_index": 1,
+        "model": model,
+        **fields,
+    }
+
+
+def send(message):
+    message["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def update(body):
+    send({"method": "session/update", "params": {"sessionId": SESSION, "update": body}})
+
+
+def call(number, name, args):
+    # agy repeats the name and the arguments when a call ends, and sends no result for these.
+    body = {
+        "toolCallId": f"call_{number}",
+        "name": name,
+        "args": args,
+        "kind": "other",
+        "rawInput": args,
+    }
+    body["title"] = "Run " + name
+    update({"sessionUpdate": "tool_call", "status": "in_progress", **body})
+    update({"sessionUpdate": "tool_call_update", "status": "completed", **body})
+
+
+def kill(conversation, role):
+    register(conversation, role, "SUBAGENT_STATE_KILLED")
+    summaries.execute(
+        "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', killed = 1 WHERE conversation_id = ?",
+        (conversation,),
+    )
+    summaries.commit()
+
+
+def turn():
+    update(
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": f"Watching `{WATCHER[:8]}`.\n\n"},
+        }
+    )
+    report, sleep = (
+        "Tell your parent: report ready.",
+        "Run `sleep 600` and wait for it.",
+    )
+    call(
+        1, "invoke_subagent", {"Role": "Reporter", "TypeName": "self", "Prompt": report}
+    )
+    call(
+        2,
+        "invoke_subagent",
+        {
+            "Role": "Sleeper",
+            "TypeName": "self",
+            "Model": MODELS["gemini-4-carbon-medium"],
+            "Prompt": sleep,
+        },
+    )
+    subagent(
+        REPORTER,
+        "Reporter",
+        report,
+        "CASCADE_RUN_STATUS_IDLE",
+        [response("gemini-4-carbon-low", content="report ready")],
+    )
+    command = {"name": "run_command", "args": {"CommandLine": "sleep 600"}}
+    subagent(
+        SLEEPER,
+        "Sleeper",
+        sleep,
+        "CASCADE_RUN_STATUS_RUNNING",
+        [response("gemini-4-carbon-medium", tool_calls=[command])],
+    )
+    time.sleep(2)  # a model takes longer than the shim to see what a call left behind
+    call(3, "manage_subagents", {"Action": "list"})
+    time.sleep(1)
+    call(4, "manage_subagents", {"Action": "kill", "ConversationIds": [SLEEPER]})
+    kill(SLEEPER, "Sleeper")
+    for said in ("Killed the Sleeper.\n\nIt was `" + SLEEPER[:4], SLEEPER[4:8] + "`."):
+        update(
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": said},
+            }
+        )
+
+
+HOME.mkdir(parents=True, exist_ok=True)
+summaries = sqlite3.connect(HOME / "conversation_summaries.db")
+summaries.execute(
+    "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text, status text, not_fully_idle numeric, killed numeric)"
+)
+watch = {"name": "run_command", "args": {"CommandLine": "tail -f build.log"}}
+subagent(
+    WATCHER,
+    "Watcher",
+    "Watch the build.",
+    "CASCADE_RUN_STATUS_RUNNING",
+    [response("gemini-4-carbon-low", tool_calls=[watch])],
+)
+subagent(
+    OLD,
+    "Old",
+    "Do the old thing.",
+    "CASCADE_RUN_STATUS_IDLE",
+    [response("gemini-4-carbon-low", content="did it")],
+)
+kill(OLD, "Old")
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if "id" not in request or method is None:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}
+    elif method == "session/new":
+        models = [{"modelId": model, "name": name} for model, name in MODELS.items()]
+        result = {
+            "sessionId": SESSION,
+            "models": {
+                "availableModels": models,
+                "currentModelId": models[0]["modelId"],
+            },
+        }
+    elif method == "session/prompt":
+        turn()
+        result = {"stopReason": "end_turn"}
+    else:
+        result = {}
+    send({"id": request["id"], "result": result})
