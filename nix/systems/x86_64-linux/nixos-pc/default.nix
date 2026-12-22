@@ -500,7 +500,7 @@
           cudaSupport = true;
         })
         (discord.override {
-          commandLineArgs = "--enable-blink-features=MiddleClickAutoscroll";
+          enableAutoscroll = true;
           withVencord = true;
         })
         antigravity-ide-fhs

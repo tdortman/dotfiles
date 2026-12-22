@@ -80,7 +80,7 @@
           runAlways = true;
 
           text = ''
-            setsid discord --enable-blink-features=MiddleClickAutoscroll &
+            setsid discord &
           '';
         };
 

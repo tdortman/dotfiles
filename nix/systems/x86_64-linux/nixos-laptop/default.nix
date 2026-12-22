@@ -240,7 +240,7 @@
     systemPackages = with pkgs; [
       (custom.discord-phoenix.override { withSunbird = true; })
       (discord.override {
-        commandLineArgs = "--enable-blink-features=MiddleClickAutoscroll";
+        enableAutoscroll = true;
         withVencord = true;
       })
       btrfs-progs
