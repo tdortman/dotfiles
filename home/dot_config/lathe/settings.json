@@ -66,6 +66,7 @@
         "java": true,
         "luau": true,
         "mojo": true,
+        "kotlin": true
     },
     "active_pane_modifiers": {},
     "agent_ui_font_size": 20.0,
@@ -462,7 +463,7 @@
     },
     "file_types": {
         "ini": ["wrap", "Doxyfile"],
-        "YAML": [".clang-tidy"],
+        "YAML": [".clang-tidy", "*.yml.tmpl"],
         "Meson": ["meson.build", "meson.options", "meson_options.txt"],
         "JSON": ["spack.lock", "**/*.json.tmpl"],
         "Ghostty": ["**/ghostty/config*"],
