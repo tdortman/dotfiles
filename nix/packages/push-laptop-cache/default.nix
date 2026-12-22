@@ -7,7 +7,7 @@
 
 writeShellApplication {
   name = "push-laptop-cache";
-  runtimeEnv.UNFREE_SOURCES = "${./unfree-sources.nix}";
+  runtimeEnv.SKIPPED_SOURCES = "${./skipped-sources.nix}";
 
   runtimeInputs = [
     cachix

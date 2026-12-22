@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Builds what nixos-laptop would otherwise compile and pushes it to the public
-# tdortman Cachix cache. Only outputs the laptop uses and that take a while to
-# build go up. It leaves out unfree packages whose license forbids
-# redistribution, and anything whose closure needs a path cache.nixos.org does
+# tdortman Cachix cache. Only outputs the laptop would fetch and that take a
+# while to build go up. It leaves out unfree packages whose license forbids
+# redistribution, repackaged upstream binaries, check results, and anything whose closure needs a path cache.nixos.org does
 # not serve, since that path may be one of those.
 export LC_ALL=C
 cache=tdortman
@@ -52,20 +52,48 @@ served() {
       >"$tmp/served-hashes"
   grep -F -f "$tmp/served-hashes" "$tmp/query" || true
 }
-# Lists in $tmp/uses-unfree the derivations built from sources whose license
-# forbids redistribution, and their outputs. This evaluates the laptop a second
-# time, so it only runs when a step needs it.
-trace_unfree() {
-  step "Tracing unfree sources"
+# Lists in $tmp/skipped the derivations built from sources whose license forbids
+# redistribution, those that repackage an upstream binary, and their outputs.
+# This evaluates the laptop a second time, so it only runs when a step needs it.
+trace_skipped() {
+  step "Tracing unfree and binary sources"
   # --impure: pure evaluation cannot import the tracer from the store.
-  if ! traces=$(nix eval --impure --raw "$system" --apply "import $UNFREE_SOURCES" 2>&1 >/dev/null); then
+  if ! traces=$(nix eval --impure --raw "$system" --apply "import $SKIPPED_SOURCES" 2>&1 >/dev/null); then
     echo "$traces" >&2
     exit 1
   fi
   { grep -oP '^trace: unfree-src \K/nix/store/\S+\.drv' <<<"$traces" || true; } | sort -u >"$tmp/unfree"
-  info "$(count "$tmp/unfree") sources may not be redistributed"
-  xargs -r -a "$tmp/unfree" nix-store --query --referrers-closure >"$tmp/unfree-drvs"
-  { cat "$tmp/unfree-drvs"; xargs -r -a "$tmp/unfree-drvs" nix-store --query --outputs; } | sort -u >"$tmp/uses-unfree"
+  { grep -oP '^trace: binary-src \K/nix/store/\S+\.drv' <<<"$traces" || true; } | sort -u >"$tmp/binary"
+  info "$(count "$tmp/unfree") sources may not be redistributed, $(count "$tmp/binary") are upstream binaries"
+  # Everything built on an unfree source holds parts of it. A binary only rules
+  # out the derivations that take it as a source, not what depends on those.
+  {
+    xargs -r -a "$tmp/unfree" nix-store --query --referrers-closure
+    xargs -r -a "$tmp/binary" nix-store --query --referrers
+  } | sort -u >"$tmp/skipped-drvs"
+  { cat "$tmp/skipped-drvs"; xargs -r -a "$tmp/skipped-drvs" nix-store --query --outputs; } | sort -u >"$tmp/skipped"
+}
+# Prints the outputs in $tmp/slow that the laptop would fetch. $tmp/new.json
+# holds the derivations it may have to build and $tmp/new-served their outputs a
+# cache serves. An input whose used outputs are all served or pushed is fetched,
+# so its own inputs are not needed to build it.
+fetched() {
+  jq -r --arg top "$toplevel" --rawfile served "$tmp/new-served" --rawfile push "$tmp/slow" '
+    . as $drvs
+    | ($push | split("\n") | INDEX(.)) as $push
+    | ($served | split("\n") | INDEX(.)) as $served
+    | {todo: [$top], seen: {}, fetched: {}}
+    | until(.todo == [];
+        .todo[0] as $drv
+        | .todo |= .[1:]
+        | if .seen[$drv] then . else
+            .seen[$drv] = true
+            | reduce ($drvs[$drv].inputDrvs // {} | to_entries[] | select($drvs[.key])) as $in (.;
+                [$drvs[$in.key].outputs[$in.value.outputs[]].path] as $paths
+                | .fetched += ($paths | map(select($push[.])) | INDEX(.))
+                | if all($paths[]; $push[.] or $served[.]) then . else .todo += [$in.key] end)
+          end)
+    | .fetched | keys[]' "$tmp/new.json"
 }
 # Records the laptop's derivations as handled, then ends the run.
 finish() {
@@ -136,7 +164,9 @@ else
   fi
   sed -n '/will be built:/,/will be fetched/p' "$tmp/dry-run" | { grep -oP '/nix/store/\S+\.drv' || true; } | sort -u >"$tmp/missing"
   info "$(count "$tmp/missing") derivations have no cached output"
-  xargs -r -a "$tmp/missing" nix derivation show | builds >"$tmp/builds"
+  xargs -r -a "$tmp/missing" nix derivation show | jq -s 'add // {}' >"$tmp/new.json"
+  : >"$tmp/new-served"
+  builds <"$tmp/new.json" >"$tmp/builds"
   info "$(($(count "$tmp/missing") - $(count "$tmp/builds"))) of them are downloads or local-only config, skipped"
 fi
 if [[ ! -s $tmp/builds ]]; then
@@ -155,7 +185,7 @@ if [[ ! -s $tmp/targets ]]; then
   finish "Nothing to push"
 fi
 
-# Builds from sources that may not be redistributed would be wasted, so the
+# Builds of outputs that would be skipped for their sources would be wasted, so the
 # trace runs first when something needs building. Otherwise it waits for the
 # outputs left at the end, which are usually none.
 if ! xargs -a "$tmp/targets" nix build --dry-run 2>"$tmp/build-plan"; then
@@ -163,10 +193,10 @@ if ! xargs -a "$tmp/targets" nix build --dry-run 2>"$tmp/build-plan"; then
   exit 1
 fi
 if grep -q 'will be built:' "$tmp/build-plan"; then
-  trace_unfree
-  awk -F '^' 'FILENAME == ARGV[1] { unfree[$1]; next } !($1 in unfree)' "$tmp/uses-unfree" "$tmp/targets" >"$tmp/free-targets"
-  info "$(($(count "$tmp/targets") - $(count "$tmp/free-targets"))) derivations are built from them, skipped"
-  mv "$tmp/free-targets" "$tmp/targets"
+  trace_skipped
+  awk -F '^' 'FILENAME == ARGV[1] { skipped[$1]; next } !($1 in skipped)' "$tmp/skipped" "$tmp/targets" >"$tmp/kept-targets"
+  info "$(($(count "$tmp/targets") - $(count "$tmp/kept-targets"))) derivations are built from them, skipped"
+  mv "$tmp/kept-targets" "$tmp/targets"
   if [[ ! -s $tmp/targets ]]; then
     finish "Nothing to push"
   fi
@@ -204,9 +234,10 @@ else
   cp "$tmp/outputs" "$tmp/push"
 fi
 
-step "Leaving out outputs that built in under ${min_build_seconds}s or only unpack"
+step "Leaving out check results and outputs that built in under ${min_build_seconds}s or only unpack"
 # A build runs from its log's creation to its output's registration. Without a
 # log or its creation time the duration is unknown, so the output stays in.
+# A check leaves an empty file or directory, under 1 KiB as a NAR.
 # cachix still uploads a skipped output when a pushed one refers to it.
 xargs -r -a "$tmp/push" nix path-info --json |
   jq -r '.[] | "\(.path) \(.deriver) \(.registrationTime) \(.narSize)"' |
@@ -214,24 +245,31 @@ xargs -r -a "$tmp/push" nix path-info --json |
     drv=${deriver##*/}
     started=$(stat -c %W "/nix/var/log/nix/drvs/${drv:0:2}/${drv:2}.bz2" 2>/dev/null || echo 0)
     seconds=$((registered - started))
-    if ((started == 0 || seconds < 0)) ||
-      ((seconds >= min_build_seconds && size <= seconds * max_bytes_per_second)); then
+    if ((size >= 1024)) && { ((started == 0 || seconds < 0)) ||
+      ((seconds >= min_build_seconds && size <= seconds * max_bytes_per_second)); }; then
       echo "$path"
     fi
   done | sort >"$tmp/slow"
-info "$(($(count "$tmp/push") - $(count "$tmp/slow"))) are quick for the laptop to build, skipped"
+info "$(($(count "$tmp/push") - $(count "$tmp/slow"))) are check results or quick for the laptop to build, skipped"
 if [[ ! -s $tmp/slow ]]; then
   finish "Nothing to push"
 fi
 
-if [[ ! -f $tmp/uses-unfree ]]; then
-  trace_unfree
-  comm -23 "$tmp/slow" "$tmp/uses-unfree" >"$tmp/free"
-  info "$(($(count "$tmp/slow") - $(count "$tmp/free"))) outputs are built from them, skipped"
-  mv "$tmp/free" "$tmp/slow"
+if [[ ! -f $tmp/skipped ]]; then
+  trace_skipped
+  comm -23 "$tmp/slow" "$tmp/skipped" >"$tmp/kept"
+  info "$(($(count "$tmp/slow") - $(count "$tmp/kept"))) outputs are built from them, skipped"
+  mv "$tmp/kept" "$tmp/slow"
   if [[ ! -s $tmp/slow ]]; then
     finish "Nothing to push"
   fi
+fi
+
+fetched >"$tmp/fetched"
+info "$(($(count "$tmp/slow") - $(count "$tmp/fetched"))) outputs only build pushed or cached ones, skipped"
+mv "$tmp/fetched" "$tmp/slow"
+if [[ ! -s $tmp/slow ]]; then
+  finish "Nothing to push"
 fi
 
 step "Pushing $(count "$tmp/slow") outputs to $cache"
