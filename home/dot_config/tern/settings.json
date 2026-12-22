@@ -59,12 +59,11 @@
   "auto_update": false,
   "crash_reports": false,
   "desktop_integration": false,
-  "prefs_width": 541,
-  "park_pile": 0.8959240317344666,
-  "park_pile_size": 0.9800000190734863,
   "snap_text": true,
   "sync_to_display": false,
   "files": {
+    "font_size": 15,
+    "git_blame_inline": true,
     "auto_save": {
       "after_delay": 250
     }
@@ -73,18 +72,8 @@
     "inlay_hints": false,
     "custom_commands": "python=ty server"
   },
-  "file_tree": {
-    "open": true,
-    "width": 326
-  },
   "git": {
-    "sidebar_folded": [
-      "stashes"
-    ],
-    "ref_column_width": 108.0,
-    "graph_column_width": 113.0,
-    "message_column_width": 414.0,
-    "inspector_width": 533.0
+    "fast_forward_default": true
   },
   "agents": {
     "auto_acp": true,
