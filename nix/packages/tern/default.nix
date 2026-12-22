@@ -34,10 +34,6 @@
 }:
 
 let
-  # The build service's ID of the pinned release, which the download URL
-  # carries. It can publish a version more than once.
-  build = "20261220-234644-5803524";
-
   # What each patch adds, as a check that Tern passes with the patch and fails
   # without it.
   checks = {
@@ -49,11 +45,11 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "1.0.1";
+  version = "1.0.2";
 
   src = fetchurl {
-    url = "https://build.stencil.so/d/tern/${build}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
-    hash = "sha256-qfRVenGzHYBBJRl0kqe/fIhLm3tZ7EF+lfrjcYFf23E=";
+    url = "https://github.com/stencil-hq/tern/releases/download/v${finalAttrs.version}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
+    hash = "sha256-NGXfcuDQF6ykElnilY/edklBXGs4fJDXm1Hfv5K0Bbo=";
   };
 
   nativeBuildInputs = [
@@ -207,15 +203,10 @@ stdenv.mkDerivation (finalAttrs: {
         fi
       ''}
 
-    # Only the main launcher may claim windows for Plasma taskbar grouping.
-    desktop-file-edit --remove-key=StartupWMClass \
-      $out/share/applications/so.stencil.tern.url.desktop
-
     # Reusing a window does not complete a new-window startup notification.
     desktop-file-edit \
       --set-key=Exec --set-value="$out/bin/tern-open %f" \
       --set-key=StartupNotify --set-value=false \
-      --remove-key=StartupWMClass \
       $out/share/applications/so.stencil.tern.open.desktop
 
     desktop-file-edit \

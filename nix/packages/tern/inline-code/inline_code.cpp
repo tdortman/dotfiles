@@ -239,9 +239,8 @@ using DiscardChildFn = void (*)(
     uint32_t index,
     uint32_t borrowed
 );
-/// Sets the Rust `String` @p text on a text node, making the node for generation 0.
-using TextNodeFn =
-    ReturnedNode (*)(const void* text, void* dom, uint32_t generation, uint32_t index);
+/// Makes a detached text node holding @p text.
+using CreateTextFn = ReturnedNode (*)(void* dom, const char* text, size_t length);
 /// Makes the span of slot @p key of the keyed @p state, as the child of the parent that
 /// @p cursor counts.
 using KeyedSpanFn = void (*)(
@@ -260,7 +259,7 @@ struct Tern {
     SetTextFn set_text{};
     InsertChildFn insert_child{};
     DiscardChildFn discard_child{};
-    TextNodeFn text_node{};
+    CreateTextFn create_text{};
     KeyedSpanFn keyed_span{};
 };
 
@@ -344,11 +343,7 @@ Messages& current(const void* dom, Messages& known) {
 
 /// @brief Makes a text node holding @p text as the last child of @p parent.
 NodeId append_text(void* dom, NodeId parent, std::string_view text) {
-    // A Rust `String` of capacity 0 owns no buffer, so Tern reads the text and frees nothing.
-    std::array<uint64_t, 3> string{};
-    string[layout::string_pointer / sizeof(uint64_t)] = reinterpret_cast<uintptr_t>(text.data());
-    string[layout::string_length / sizeof(uint64_t)] = text.size();
-    const ReturnedNode made = tern.text_node(string.data(), dom, 0, 0);
+    const ReturnedNode made = tern.create_text(dom, text.data(), text.size());
     const NodeId node{static_cast<uint32_t>(made.generation), static_cast<uint32_t>(made.index)};
     tern.insert_child(dom, parent.generation, parent.index, node.generation, node.index, 0, 0);
     return node;
@@ -547,7 +542,7 @@ void insert_child_hook(
         reinterpret_cast<SetTextFn>(base + layout::set_text),
         reinterpret_cast<InsertChildFn>(base + layout::insert_child),
         reinterpret_cast<DiscardChildFn>(base + layout::discard_child),
-        reinterpret_cast<TextNodeFn>(base + layout::text_node),
+        reinterpret_cast<CreateTextFn>(base + layout::create_text),
         reinterpret_cast<KeyedSpanFn>(base + layout::keyed_span),
     };
     for (const Hook& hook : hooks) {

@@ -10,12 +10,12 @@
 Tern ships stripped and its internal addresses move with every release, so nothing here is
 an address. The Git block's class names lead to Tern's set-class function and to what Tern
 does next with each element it gives such a class: it passes the element to a keyed-text
-function, which gets the element's text node from a text-node function and hands it to the
-place function, which puts it under the element with the insert-child function. Following
-those calls gives the three GOT slots the hook swaps, set-class, set-text and insert-child,
-and the functions it builds chips with, down to the keyed-span function that makes the
-commit list's subject element. Any mismatch fails the build instead of hooking code that
-changed.
+function, which makes the element's text node with the create-text function, gives it the
+text and hands it to the place function, which puts it under the element with the
+insert-child function. Following those calls gives the three GOT slots the hook swaps,
+set-class, set-text and insert-child, and the functions it builds chips with, down to the
+keyed-span function that makes the commit list's subject element. Any mismatch fails the
+build instead of hooking code that changed.
 """
 
 import mmap
@@ -39,7 +39,7 @@ from capstone.x86 import (
 
 # Classes of the elements holding commit subjects and bodies; must match inline_code.cpp.
 MESSAGE_CLASSES = ("kg-subj", "kg-sum", "ki-subject", "ki-body")
-# The message element a chip is made like: a span, filled through the text-node function.
+# The message element a chip is made like: a span, filled by the keyed-text function.
 SPAN_CLASS = "kg-subj"
 
 PT_LOAD, PT_DYNAMIC, PT_NOTE = 1, 2, 4
@@ -186,31 +186,19 @@ class Compare:
 
 
 @dataclass(frozen=True)
-class Return:
-    rax: Term | None
-    rdx: Term | None
-
-
-@dataclass(frozen=True)
 class Truncated:
     """The walk reached its instruction limit with code left to follow."""
 
 
-type Event = Call | Access | Compare | Return | Truncated
+type Event = Call | Access | Compare | Truncated
 
 
 @dataclass(frozen=True)
 class KeyedText:
     place_slot: int
     discard_child: int
-    text_node: int
-
-
-@dataclass(frozen=True)
-class TextNode:
+    create_text: int
     set_text_slot: int
-    string_pointer: int
-    string_length: int
 
 
 @dataclass(frozen=True)
@@ -227,12 +215,10 @@ class Layout:
     set_text_slot: int
     insert_child_slot: int
     discard_child: int
-    text_node: int
+    create_text: int
     keyed_span: int
     keyed_state_size: int
     slab_length: int
-    string_pointer: int
-    string_length: int
 
 
 class Image:
@@ -447,9 +433,6 @@ def step(image: Image, insn: CsInsn, state: State) -> Iterator[Event]:
         arguments = {name: state.register(name) for name in ARGUMENT_REGISTERS}
         yield Call(insn.address, slot, image.slot_target(slot), arguments)
         return
-    if insn.mnemonic == "ret":
-        yield Return(state.register("rax"), state.register("rdx"))
-        return
     if insn.mnemonic == "lea":
         destination, source = operands
         state.registers[register(insn, destination.reg)] = (
@@ -629,77 +612,118 @@ def element_maker(image: Image, site: int, set_class: Call) -> int:
 
 def analyse_keyed_text(image: Image, function: int) -> KeyedText:
     """Reads what `keyed_text(state, dom, parent, key, cursor, text)` at `function` calls:
-    text_node(text, dom, node) for the text node of its key, place(dom, parent, node,
-    cursor) with the node that returned and its own cursor, and discard_child(dom, parent,
-    node, borrowed) with the node and the flag its state held for the key."""
-    state, dom, parent, key, cursor = (
+    create_text(dom, "", 0) when its state holds no live node for the key, set_text(dom,
+    node, text.ptr, text.len) on that node or the held one, place(dom, parent, node,
+    cursor) with its own cursor, and discard_child(dom, parent, node, borrowed) with the
+    node and the flag its state held for the key.
+
+    It calls set_text through its GOT slot, or a function that passes those arguments on
+    through the slot unless something else takes the text."""
+    state, dom, parent, key, cursor, text = (
         Entry("rdi"),
         Entry("rsi"),
         [Entry("rdx"), Entry("rcx")],
         Entry("r8"),
         Entry("r9"),
+        Slot(0x10),
     )
-    calls = slot_calls(function_events(image, function))
+    calls = [
+        event for event in function_events(image, function) if isinstance(event, Call)
+    ]
     on_parent = [
         call
         for call in calls
         if [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *parent]
     ]
-    with_dom = {call.address: call for call in calls if call.arguments["rsi"] == dom}
+    empty_texts = {
+        call.address: call
+        for call in calls
+        if call.arguments["rdi"] == dom and call.arguments["rdx"] == Constant(0)
+    }
 
-    def made(call: Call) -> Call | None:
-        """The call whose result `call` takes as its node."""
-        generation = call.arguments["rcx"]
+    def creator(generation: Term | None, index: Term | None) -> Call | None:
+        """The call for an empty text that returned the node."""
         if (
             isinstance(generation, Result)
             and generation.register == "rax"
-            and call.arguments["r8"] == Result(generation.call, "rdx")
+            and index == Result(generation.call, "rdx")
         ):
-            return with_dom.get(generation.call)
+            return empty_texts.get(generation.call)
         return None
 
-    def kept(call: Call) -> bool:
-        """Whether `call` takes the node and the flag the state holds for the key."""
-        generation, index, borrowed = (
-            call.arguments[name] for name in ARGUMENT_REGISTERS[3:]
-        )
+    def held(generation: Term | None, index: Term | None) -> bool:
+        """Whether the node is the one the state holds for the key."""
         return (
             isinstance(generation, Load)
             and generation.source.base == state
             and generation.source.index == key
             and index
             == Load(replace(generation.source, offset=generation.source.offset + 4))
-            and isinstance(borrowed, Load)
-            and borrowed.source.base == state
-            and borrowed.source.index == key
         )
 
-    places = {
-        call.slot for call in on_parent if made(call) and call.arguments["r9"] == cursor
+    def takes_text(call: Call) -> bool:
+        pointer, length = call.arguments["rcx"], call.arguments["r8"]
+        return (
+            call.arguments["rdi"] == dom
+            and isinstance(pointer, Load)
+            and isinstance(length, Load)
+            and pointer.source.base == length.source.base == text
+            and pointer != length
+        )
+
+    setters = [call for call in calls if takes_text(call)]
+    creators = {
+        made.target
+        for call in setters
+        if (made := creator(call.arguments["rsi"], call.arguments["rdx"]))
     }
-    text_nodes = {maker.target for call in on_parent if (maker := made(call))}
-    discards = {call.target for call in on_parent if kept(call)}
-    if len(places) != 1 or len(text_nodes) != 1 or len(discards) != 1:
+    set_texts = {(call.slot, call.target) for call in setters}
+    places = {
+        call.slot
+        for call in on_parent
+        if call.arguments["r9"] == cursor
+        and (
+            held(call.arguments["rcx"], call.arguments["r8"])
+            or creator(call.arguments["rcx"], call.arguments["r8"])
+        )
+    }
+    discards = {
+        call.target
+        for call in on_parent
+        if held(call.arguments["rcx"], call.arguments["r8"])
+        and isinstance(borrowed := call.arguments["r9"], Load)
+        and borrowed.source.base == state
+        and borrowed.source.index == key
+    }
+    if any(len(found) != 1 for found in (places, creators, set_texts, discards)):
         raise LocateError(
             f"keyed-text function at {function:#x} places its node at its cursor through "
-            f"{len(places)} GOT slots, gets it from {len(text_nodes)} functions and "
-            f"discards the node it held through {len(discards)}, want 1 each"
+            f"{len(places)} GOT slots, makes it with {len(creators)} functions, sets its "
+            f"text with {len(set_texts)} and discards the node it held through "
+            f"{len(discards)}, want 1 each"
         )
     (place_slot,) = places
-    (text_node,) = text_nodes
+    (create_text,) = creators
+    ((set_text_slot, set_text),) = set_texts
     (discard_child,) = discards
+    if set_text_slot is None and set_text is not None:
+        set_text_slot = forwarding_slot(image, set_text)
     if (
         place_slot is None
-        or text_node is None
+        or set_text_slot is None
+        or create_text is None
         or discard_child is None
-        or not image.is_code(text_node)
+        or not image.is_code(create_text)
         or not image.is_code(discard_child)
     ):
         raise LocateError(
             f"keyed-text function at {function:#x} calls through a GOT slot that "
             f"does not hold a function"
         )
-    return KeyedText(place_slot, discard_child, text_node)
+    target = image.slot_target(set_text_slot)
+    if target is None or not image.is_code(target):
+        raise LocateError(f"GOT slot {set_text_slot:#x} does not hold a function")
+    return KeyedText(place_slot, discard_child, create_text, set_text_slot)
 
 
 def analyse_place(image: Image, slot: int) -> int:
@@ -743,63 +767,6 @@ def forwarding_slot(image: Image, function: int) -> int:
         )
     (slot,) = slots
     return slot
-
-
-def analyse_text_node(image: Image, function: int) -> TextNode:
-    """Reads what `text_node(text, dom, node)` at `function` does: set_text(dom, node,
-    text.ptr, text.len), with the node it is given, which it also returns. It calls
-    set_text through its GOT slot, or a function that passes those arguments on through
-    the slot unless something else takes the text.
-
-    The text is a Rust `String`, three words the hook fills in itself."""
-    text, dom, node = Entry("rdi"), Entry("rsi"), [Entry("rdx"), Entry("rcx")]
-    events = function_events(image, function)
-    setters = [
-        (call, call.target)
-        for call in events
-        if isinstance(call, Call)
-        and call.target is not None
-        and [call.arguments[name] for name in ARGUMENT_REGISTERS[:3]] == [dom, *node]
-        and all(
-            isinstance(part := call.arguments[name], Load)
-            and part.source.base == text
-            and part.source.index is None
-            for name in ("rcx", "r8")
-        )
-    ]
-    if len(setters) != 1:
-        raise LocateError(
-            f"text-node function at {function:#x} sets its text through {len(setters)} "
-            f"calls, want 1"
-        )
-    ((set_text, callee),) = setters
-    pointer, length = (
-        part.source.offset
-        for name in ("rcx", "r8")
-        if isinstance(part := set_text.arguments[name], Load)
-    )
-    fields = {
-        event.memory.offset
-        for event in events
-        if isinstance(event, Access) and event.memory.base == text
-    }
-    if fields != {0, 8, 16} or pointer == length:
-        raise LocateError(
-            f"text-node function at {function:#x} reads its text at "
-            f"{sorted(fields)}, want the three words of a String"
-        )
-    returns = [event for event in events if isinstance(event, Return)]
-    if not returns or any([event.rax, event.rdx] != node for event in returns):
-        raise LocateError(
-            f"text-node function at {function:#x} does not return the node it is given"
-        )
-    slot = set_text.slot
-    if slot is None:
-        slot = forwarding_slot(image, callee)
-    target = image.slot_target(slot)
-    if target is None or not image.is_code(target):
-        raise LocateError(f"GOT slot {slot:#x} does not hold a function")
-    return TextNode(slot, pointer, length)
 
 
 def calls_slot(image: Image, function: int, slot: int, hops: int) -> bool:
@@ -973,7 +940,6 @@ def locate(image: Image) -> Layout:
     (keyed_text,) = keyed_texts[SPAN_CLASS]
     text = analyse_keyed_text(image, keyed_text)
     insert_child_slot = analyse_place(image, text.place_slot)
-    node = analyse_text_node(image, text.text_node)
     for name, functions in keyed_texts.items():
         for function in sorted(functions):
             check_text_path(
@@ -981,7 +947,7 @@ def locate(image: Image) -> Layout:
                 function,
                 name,
                 {text.place_slot, insert_child_slot},
-                node.set_text_slot,
+                text.set_text_slot,
             )
 
     keyed_spans = {element_maker(image, site, call) for site, call in uses[SPAN_CLASS]}
@@ -993,15 +959,13 @@ def locate(image: Image) -> Layout:
     span = analyse_keyed_span(image, keyed_span, text.place_slot)
     return Layout(
         set_class_slot=set_class_slot,
-        set_text_slot=node.set_text_slot,
+        set_text_slot=text.set_text_slot,
         insert_child_slot=insert_child_slot,
         discard_child=text.discard_child,
-        text_node=text.text_node,
+        create_text=text.create_text,
         keyed_span=keyed_span,
         keyed_state_size=span.state_size,
         slab_length=span.slab_length,
-        string_pointer=node.string_pointer,
-        string_length=node.string_length,
     )
 
 
@@ -1035,9 +999,9 @@ def header(image: Image, layout: Layout) -> str:
             "Removes the child a keyed slot held before.",
         ),
         (
-            "text_node",
-            layout.text_node,
-            "Sets a `String` on a text node, making the node when given none.",
+            "create_text",
+            layout.create_text,
+            "Makes a detached text node.",
         ),
         (
             "keyed_span",
@@ -1053,16 +1017,6 @@ def header(image: Image, layout: Layout) -> str:
             "slab_length",
             layout.slab_length,
             "Offset in a DOM of the number of nodes its slab holds.",
-        ),
-        (
-            "string_pointer",
-            layout.string_pointer,
-            "Offset of the text pointer in a `String`.",
-        ),
-        (
-            "string_length",
-            layout.string_length,
-            "Offset of the text length in a `String`.",
         ),
     )
     body = "".join(
