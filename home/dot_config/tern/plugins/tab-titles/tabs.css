@@ -1,0 +1,10 @@
+/*
+ * While the split panes of the tab in front show their headers, Tern marks
+ * that tab `headed` and hides its title in the top tab bar, as the headers
+ * name the panes. This keeps the title on every tab. Tern's rule sits in an
+ * @scope of these two roots, which a selector of equal specificity outside the
+ * scope loses to.
+ */
+:is(.tb-tabs, .tb-view) .tt.headed .tx {
+	display: flex;
+}

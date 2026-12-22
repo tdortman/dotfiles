@@ -1,0 +1,9 @@
+schema = 1
+id = "tab-titles"
+name = "Tab titles"
+version = "0.1.0"
+description = "Keep the title on the tab in front while its split panes show their headers."
+# The host entry makes the session daemon load the plugin, which sends its
+# styles to windows attached from other devices.
+host = "host.luau"
+styles = ["tabs.css"]
