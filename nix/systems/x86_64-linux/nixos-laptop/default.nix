@@ -25,7 +25,6 @@
     enable = true;
 
     gates = {
-      filesystem.enable = true;
       resources.enable = true;
       syscalls.enable = true;
     };
