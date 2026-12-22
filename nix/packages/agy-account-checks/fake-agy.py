@@ -7,9 +7,12 @@ outlast the process; the model a client sets on a session does not. A model name
 refused. A prompt is answered with one line naming the account, the turn and the model.
 
 `$HOME/fake-agy.json` scripts the accounts: those under `exhausted` end a turn on agy's quota
-warning, and those under `signed_out` refuse to open or resume a session.
+warning (`account model` runs out for that model only), and those under `signed_out` refuse to open
+or resume a session. The account under `outlasts` works on a prompt until every account's cooldown
+is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled.
 """
 
+import datetime
 import json
 import os
 import sys
@@ -43,6 +46,8 @@ def serve():
     else:
         account = "keyring"
     models = {}
+    loaded = set()  # sessions this process opened or resumed
+    held = {}  # session -> id of its prompt that runs until cancelled
     for line in sys.stdin:
         message = json.loads(line)
         method, params, request = (
@@ -52,6 +57,8 @@ def serve():
         )
         script, turns = read(home / "fake-agy.json", {}), read(sessions_file, {})
         session = params.get("sessionId")
+        if method == "session/cancel" and session in held:
+            send({"id": held.pop(session), "result": {"stopReason": "cancelled"}})
         if request is None or method is None:
             continue
         if method.startswith("session/") and (
@@ -63,9 +70,13 @@ def serve():
                     "error": {"code": -32000, "message": "Authentication required"},
                 }
             )
+        elif method == "initialize":
+            info = {"name": "Antigravity ACP Server", "version": "1.6.1"}
+            send({"id": request, "result": {"protocolVersion": 1, "agentInfo": info}})
         elif method == "session/new":
             session = str(uuid.uuid4())
             turns[session] = 0
+            loaded.add(session)
             send({"id": request, "result": {"sessionId": session}})
         elif method.startswith("session/") and session not in turns:
             send(
@@ -95,11 +106,26 @@ def serve():
                 options = [{"id": "model", "currentValue": params["value"]}]
                 send({"id": request, "result": {"configOptions": options}})
         elif method == "session/prompt":
-            if account in script.get("exhausted", []):
+            if account == script.get("outlasts"):
+                state_file = home / ".local/share/agy-accounts/state.json"
+                state = read(state_file, {})
+                state_file.write_text(json.dumps({**state, "exhausted": {}}))
+                script = {"exhausted": [account]}
+                (home / "fake-agy.json").write_text(json.dumps(script))
+            exhausted = script.get("exhausted", [])
+            if session not in loaded:
+                error = {"code": -32002, "message": f"Session not loaded: {session}"}
+                send({"id": request, "error": error})
+                continue
+            if params["prompt"][0]["text"] == "hold":
+                held[session] = request
+                continue
+            model = models.get(session, "default")
+            if account in exhausted or f"{account} {model}" in exhausted:
                 text = "Working on it.\n\u26a0\ufe0f Individual quota reached. Resets in 3h 2m.\n"
             else:
                 turns[session] += 1
-                text = f"{account} answers turn {turns[session]} on {models.get(session, 'default')}\n"
+                text = f"{account} answers turn {turns[session]} on {model}\n"
             update = {
                 "sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": text},
@@ -112,8 +138,39 @@ def serve():
             )
             send({"id": request, "result": {"stopReason": "end_turn"}})
         else:
+            if method in ("session/load", "session/resume"):
+                loaded.add(session)
             send({"id": request, "result": {}})
         sessions_file.write_text(json.dumps(turns))
+
+
+def usage():
+    """`agy usage --json`, run in a home that holds only the login it reports on."""
+    email = read(token_file, {}).get("id_token_email")
+    script = read(Path(os.environ["FAKE_AGY_HOME"]) / "fake-agy.json", {})
+    if not email or email in script.get("signed_out", []):
+        sys.exit("Error: Please sign in to view account usage.")
+    exhausted = script.get("exhausted", [])
+    third_party = any(entry.startswith(f"{email} claude") for entry in exhausted)
+    later = datetime.timedelta(hours=3, minutes=2)
+    reset = (datetime.datetime.now(datetime.UTC) + later).isoformat()
+    gemini = [
+        {"window": "weekly", "remaining_fraction": 0.4268, "reset_time": reset},
+        {"window": "5h", "remaining_fraction": 0.5, "reset_time": reset},
+    ]
+    other = [{"window": w, "remaining_fraction": 1.0} for w in ("weekly", "5h")]
+    for group, empty in ((gemini, email in exhausted), (other, third_party)):
+        if empty:
+            group[1] = {
+                "window": "5h",
+                "remaining_fraction": 0.0035,
+                "reset_time": reset,
+            }
+    groups = [
+        {"name": "Gemini Models", "buckets": gemini},
+        {"name": "Claude and GPT models", "buckets": other},
+    ]
+    print(json.dumps({"command": {"data": {"groups": groups}}}))
 
 
 if "--login" in sys.argv:
@@ -122,5 +179,7 @@ if "--login" in sys.argv:
     token_file.write_text(
         json.dumps({"token": grant, "id_token_email": os.environ["FAKE_AGY_LOGIN"]})
     )
+elif "usage" in sys.argv:
+    usage()
 else:
     serve()

@@ -1,0 +1,19 @@
+schema = 1
+id = "agy-usage"
+name = "Antigravity usage"
+version = "0.1.0"
+description = "Show the quota of every agy-account account over an Antigravity chat that is sent /usage."
+icon = "gauge"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "usage"
+title = "Usage"
+icon = "gauge"
+ui = "main"
+palette = false
+
+[ui.main]
+entry = "ui.luau"
+styles = ["usage.css"]

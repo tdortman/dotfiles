@@ -43,6 +43,13 @@ runCommand "tern-plugin-checks"
     mkdir plugins
     cp -r ${plugins}/* ${custom.tern-material-icons}/* plugins/
 
+    # chezmoi installs a `private_` file as a copy under the name after that prefix, which a
+    # plugin's UI files need: Tern follows no symlink to them.
+    chmod -R u+w plugins
+    for file in plugins/*/private_*; do
+      mv "$file" "''${file%/*}/''${file##*/private_}"
+    done
+
     for check in ${./.}/checks/*.sh; do
       bash $check ${lib.getExe custom.tern} plugins ${shim}
     done

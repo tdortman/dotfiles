@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -31,15 +32,20 @@ class Home:
         self.path = Path(tempfile.mkdtemp())
         bin = self.path / "bin"
         bin.mkdir()
-        (bin / "agy").write_text(f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n')
-        (bin / "agy").chmod(0o755)
+        # `unsafe-agy` too, so that one installed on this machine is not the one that answers.
+        for name in ("agy", "unsafe-agy"):
+            (bin / name).write_text(f'#!/bin/sh\nexec {sys.executable} {fake} "$@"\n')
+            (bin / name).chmod(0o755)
         self.env = {
             **os.environ,
             "HOME": str(self.path),
+            "FAKE_AGY_HOME": str(self.path),
             "PATH": f"{bin}:{os.environ['PATH']}",
         }
         self.env.pop("XDG_DATA_HOME", None)
         self.env.pop("SSH_TTY", None)
+        self.env.pop("TERN_PANE", None)
+        self.env.pop("TERN_WINDOW_PANE", None)
 
     def cli(self, *args, **env):
         return subprocess.run(
@@ -59,18 +65,31 @@ class Home:
         (self.path / "fake-agy.json").write_text(json.dumps(accounts))
 
     def listed(self):
-        return self.cli("list").stdout.splitlines()
+        """The accounts `list` names, without the quota under each."""
+        lines = self.cli("list").stdout.splitlines()
+        return [line for line in lines if line and not line.startswith("    ")]
 
     def stored(self, account):
         return json.loads(
             (self.path / ".local/share/agy-accounts" / f"{account}.json").read_text()
         )
 
+    def lapse(self, account):
+        """Lets the cooldown of an account end."""
+        path = self.path / ".local/share/agy-accounts/state.json"
+        state = json.loads(path.read_text())
+        del state["exhausted"][account]
+        path.write_text(json.dumps(state))
+
+
+def prompt(session, text):
+    return {"sessionId": session, "prompt": [{"type": "text", "text": text}]}
+
 
 class Client:
     """An ACP client of `agy-account run agy acp`."""
 
-    def __init__(self, home):
+    def __init__(self, home, capabilities=None):
         self.process = subprocess.Popen(
             [*agy_account, "run", "agy", "acp", "--dangerously-skip-permissions"],
             env=home.env,
@@ -81,9 +100,11 @@ class Client:
         assert self.process.stdin and self.process.stdout  # both are pipes
         self.stdin, self.stdout = self.process.stdin, self.process.stdout
         self.messages = queue.Queue()
+        self.extensions = queue.Queue()
         self.serial = 0
         threading.Thread(target=self.read, daemon=True).start()
-        self.call("initialize", {"protocolVersion": 1})
+        params = {"protocolVersion": 1, "clientCapabilities": capabilities or {}}
+        self.initialized = self.call("initialize", params)[0]["result"]
         self.opened = self.call(
             "session/new", {"cwd": str(home.path), "mcpServers": []}
         )[0]["result"]
@@ -91,19 +112,15 @@ class Client:
 
     def read(self):
         for line in self.stdout:
-            self.messages.put(json.loads(line))
+            message = json.loads(line)
+            if message.get("method", "session/update") == "session/update":
+                self.messages.put(message)
+            else:
+                self.extensions.put((message["method"], message["params"]))
 
     def call(self, method, params):
         """The response to a request and the text the agent said before it, once nothing more arrives."""
-        self.serial += 1
-        request = {
-            "jsonrpc": "2.0",
-            "id": self.serial,
-            "method": method,
-            "params": params,
-        }
-        self.stdin.write(json.dumps(request) + "\n")
-        self.stdin.flush()
+        self.send(method, params)
         responses, text = [], ""
         while True:
             try:
@@ -121,11 +138,32 @@ class Client:
         return responses[0], text
 
     def prompt(self, text):
-        response, said = self.call(
-            "session/prompt",
-            {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
-        )
-        return response, said
+        return self.call("session/prompt", prompt(self.session, text))
+
+    def send(self, method, params):
+        """Sends a request without waiting for its response, and returns its id."""
+        self.serial += 1
+        self.notify(method, params, id=self.serial)
+        return self.serial
+
+    def notify(self, method, params, **request):
+        message = {"jsonrpc": "2.0", "method": method, "params": params, **request}
+        self.stdin.write(json.dumps(message) + "\n")
+        self.stdin.flush()
+
+    def receive(self):
+        return self.messages.get(timeout=30)
+
+    def said(self):
+        """The text of the next message, which is an update."""
+        return self.receive()["params"]["update"]["content"]["text"]
+
+    def extension(self, method):
+        """The params of the next notification of a kind that is no session update."""
+        while True:
+            name, params = self.extensions.get(timeout=30)
+            if name == method:
+                return params
 
     def close(self):
         self.stdin.close()
@@ -135,7 +173,7 @@ class Client:
 def rotates_when_an_account_runs_out():
     home = Home()
     home.login(A, B)
-    assert home.listed() == [f"* {A}", f"  {B}"], home.listed()
+    assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
     client = Client(home)
     client.call("session/set_model", {"sessionId": client.session, "modelId": "m2"})
     assert client.prompt("one")[1] == f"{A} answers turn 1 on m2\n"
@@ -151,17 +189,31 @@ def rotates_when_an_account_runs_out():
 
     # The account that ran out is not asked again while its quota is out.
     assert client.prompt("three")[1] == f"{B} answers turn 3 on m2\n"
+
     listed = home.listed()
-    assert listed[0].startswith(f"  {A}  out of quota") and listed[1] == f"* {B}", (
+    assert listed[0].startswith(f"  {A}  out of quota") and listed[1] == f"▶ {B}", (
         listed
     )
+    # It is left alone until the reset time agy named, here in 3h 2m.
+    state = json.loads((home.path / ".local/share/agy-accounts/state.json").read_text())
+    assert abs(state["exhausted"][A] - time.time() - (3 * 3600 + 2 * 60)) < 60, state
 
     # With every account out of quota each is asked once and the client gets the quota error.
     home.script(exhausted=[A, B])
     response, said = client.prompt("four")
     assert response["result"] == {"stopReason": "end_turn"}, response
     assert said.count(WARNING) == 2 and "answers" not in said, said
+    assert "No account is left. " in said and "is tried again first" in said, said
     client.close()
+
+    assert home.cli("reset", "nobody@example.com").returncode == 1
+    home.script(exhausted=[B])
+    assert home.cli("reset", A).returncode == 0
+    listed = home.listed()
+    assert listed[0] == f"▶ {A}" and "out of quota" in listed[1], listed
+    home.script()
+    assert home.cli("reset").returncode == 0
+    assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
 
 
 def skips_an_account_that_cannot_resume():
@@ -175,9 +227,27 @@ def skips_an_account_that_cannot_resume():
     assert response["result"] == {"stopReason": "end_turn"}, response
     assert WARNING in said and "answers" not in said, said
 
-    # The first account's quota is back: the session returns to it from the one that is signed out.
-    home.script(signed_out=[B])
-    assert client.prompt("three")[1] == f"{A} answers turn 2 on default\n"
+    # Its sign-in is back: the session is resumed in it, though its process already runs.
+    home.script(exhausted=[A])
+    home.lapse(B)
+    assert client.prompt("three")[1] == f"{B} answers turn 2 on default\n"
+
+    # The first account's quota is back: the session returns to it.
+    home.script()
+    home.lapse(A)
+    assert client.prompt("four")[1] == f"{A} answers turn 3 on default\n"
+    client.close()
+
+
+def returns_to_an_account_whose_cooldown_ended_during_the_turn():
+    home = Home()
+    home.login(A, B)
+    client = Client(home)
+    home.script(exhausted=[A], outlasts=B)
+    response, said = client.prompt("one")
+    assert response["result"] == {"stopReason": "end_turn"}, response
+    assert f"{B} is out of quota, continuing on {A}." in said, said
+    assert said.endswith(f"{A} answers turn 1 on default\n"), said
     client.close()
 
 
@@ -193,12 +263,72 @@ def orders_and_removes_accounts():
     home.login(A, B)
     assert home.cli("order", B).returncode == 1
     assert home.cli("order", B, A).returncode == 0
-    assert home.listed() == [f"* {B}", f"  {A}"], home.listed()
+    assert home.listed() == [f"▶ {B}", f"  {A}"], home.listed()
     assert home.cli("remove", B).returncode == 0
-    assert home.listed() == [f"* {A}"], home.listed()
+    assert home.listed() == [f"▶ {A}"], home.listed()
     client = Client(home)
     assert client.prompt("one")[1] == f"{A} answers turn 1 on default\n"
     client.close()
+
+
+def waiting_client():
+    """A client with one turn held on the first account and another kept back for the second."""
+    home = Home()
+    home.login(A, B)
+    client = Client(home)
+    params = {"cwd": str(home.path), "mcpServers": []}
+    other = client.call("session/new", params)[0]["result"]["sessionId"]
+    held = client.send("session/prompt", prompt(client.session, "hold"))
+    home.script(exhausted=[A])
+    waiting = client.send("session/prompt", prompt(other, "two"))
+    assert WARNING in client.said()
+    note = client.said()
+    assert f"Continuing on {B} once the other running turns end." in note, note
+    return client, other, held, waiting
+
+
+def switches_once_the_other_turns_end():
+    client, _, held, waiting = waiting_client()
+    client.notify("session/cancel", {"sessionId": client.session})
+    ended = client.receive()
+    assert ended["id"] == held and ended["result"]["stopReason"] == "cancelled", ended
+    assert f"continuing on {B}." in client.said()
+    assert client.said() == f"{B} answers turn 1 on default\n"
+    assert client.receive()["id"] == waiting
+    client.close()
+
+    # A prompt cancelled while it waits is answered, and not sent later.
+    client, other, held, waiting = waiting_client()
+    client.notify("session/cancel", {"sessionId": other})
+    ended = client.receive()
+    assert ended["id"] == waiting and ended["result"]["stopReason"] == "cancelled", (
+        ended
+    )
+    client.notify("session/cancel", {"sessionId": client.session})
+    assert client.receive()["id"] == held
+    client.close()
+    assert client.messages.empty()
+
+
+def keeps_quota_groups_apart():
+    home = Home()
+    home.login(A, B)
+    client = Client(home)
+    model = {"sessionId": client.session, "modelId": "claude-x"}
+    client.call("session/set_model", model)
+    home.script(exhausted=[f"{A} claude-x"])
+    assert client.prompt("one")[1].endswith(f"{B} answers turn 1 on claude-x\n")
+    listed = home.listed()
+    assert listed[0].startswith(f"▶ {A}  out of quota: Claude/GPT until"), listed
+    # The first account still serves Gemini models.
+    client.call("session/set_model", {**model, "modelId": "gemini-x"})
+    assert client.prompt("two")[1] == f"{A} answers turn 2 on gemini-x\n"
+    client.close()
+
+    # Signing in again drops what was known of an account's quota.
+    home.script()
+    home.login(A)
+    assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
 
 
 def opens_new_sessions_on_the_chosen_model():
@@ -331,11 +461,117 @@ def signs_in_to_an_mcp_server_again():
     server.shutdown()
 
 
+def lists_remaining_quota():
+    home = Home()
+    home.login(A, B)
+    active = home.path / ".gemini/antigravity-cli/antigravity-oauth-token"
+    before = active.read_bytes()
+    home.script(exhausted=[A], signed_out=[B])
+    listed = home.cli("list").stdout.splitlines()
+    lines = [line.rstrip() for line in listed if line]
+    # An empty quota is a cooldown until its reset, so the next prompt goes elsewhere.
+    assert lines[0].startswith(f"  {A}  out of quota: Gemini until "), lines
+    # One line per limit, each with a bar of what is left, the group named once.
+    weekly, five_hour = lines[1].split(), lines[2].split()
+    assert weekly[:2] == ["Gemini", "weekly"] and weekly[3] == "42%", lines
+    assert five_hour[0] == "5h" and five_hour[2:4] == ["0%", "resets"], lines
+    assert lines[3].split()[:2] == ["Claude/GPT", "weekly"], lines
+    assert lines[4].split()[0] == "5h" and lines[4].endswith("100%"), lines
+    # The bars start in one column.
+    assert lines[1].index("█") == lines[3].index("█"), lines
+    assert lines[5] == f"▶ {B}", lines
+    assert lines[6] == "    quota unknown: Error: Please sign in to view account usage."
+    # Each account is asked in a home of its own: the login in use stays.
+    assert active.read_bytes() == before
+
+    # Quota that agy reports as left ends the cooldown.
+    home.script(signed_out=[B])
+    assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
+
+
+def tells_tern_about_the_account_and_quota():
+    home = Home()
+    home.login(A, B)
+    client = Client(home, {"session": {"notices": {}}})
+    assert client.initialized["agentCapabilities"]["quota"] == {}, client.initialized
+    status = client.extension("_auth/status_update")["authStatus"]
+    assert status["account"]["email"] == A and status["label"] == "a", status
+
+    answer = client.call("quota/status", {})[0]["result"]
+    plan, other = answer["pools"]
+    assert plan["poolId"] == "plan" and other["label"] == "Claude/GPT", answer
+    weekly, five_hour = plan["meters"]
+    assert (weekly["window"], weekly["usedPercent"]) == ("P7D", 58), answer
+    assert (five_hour["window"], five_hour["usedPercent"]) == ("PT5H", 50), answer
+    assert isinstance(five_hour["resetsAt"], int), answer
+
+    # Switching is a notice beside the reply, then the new account and its quota.
+    home.script(exhausted=[A])
+    client.send("session/prompt", prompt(client.session, "one"))
+    client.said()  # the quota warning
+    status = client.extension("_auth/status_update")["authStatus"]
+    assert status["account"]["email"] == B, status
+    notice = client.receive()["params"]["update"]
+    assert (
+        notice["sessionUpdate"] == "notice" and f"continuing on {B}" in notice["title"]
+    )
+    assert client.said() == f"{B} answers turn 1 on default\n"
+    assert client.receive()["result"] == {"stopReason": "end_turn"}
+    pushed = client.extension("quota/status_update")["pools"]
+    assert pushed[0]["meters"][1]["usedPercent"] == 50, pushed
+    client.close()
+
+
+def opens_a_usage_dialog_in_tern():
+    home = Home()
+    home.login(A, B)
+    opened = home.path / "opened.json"
+    tern = home.path / "bin/tern"
+    tern.write_text(f'#!/bin/sh\ncat "$2" >{opened}\n')
+    tern.chmod(0o755)
+    home.env["TERN_PANE"] = "1"
+    client = Client(home)
+    response, said = client.prompt("/usage")
+    assert response["result"] == {"stopReason": "end_turn"} and not said, said
+    report = json.loads(opened.read_text())
+    first, second = report["accounts"]
+    assert (first["email"], first["current"], second["current"]) == (A, True, False)
+    five_hour = first["limits"][0]
+    assert (five_hour["label"], five_hour["left"]) == ("Gemini 5 Hour", 50), first
+    assert (
+        five_hour["resets"].startswith("resets ") and "(in 3h1m)" in five_hour["title"]
+    ), first
+    tightest, ready = report["stats"][:2]
+    assert (tightest["value"], ready["value"], ready["unit"]) == (
+        "42%",
+        "2",
+        " of 2",
+    ), report
+    # The dialog's Refresh asks for the same report again.
+    again = json.loads(home.cli("dialog", "--current", A).stdout)
+    assert again["current"] == A and again["accounts"][0]["limits"][0]["left"] == 50, (
+        again
+    )
+    client.close()
+
+    # Where Tern does not open it, agy answers.
+    tern.write_text("#!/bin/sh\nexit 1\n")
+    client = Client(home)
+    assert client.prompt("/usage")[1].startswith(f"{A} answers turn 1")
+    client.close()
+
+
 for check in (
     rotates_when_an_account_runs_out,
     skips_an_account_that_cannot_resume,
+    returns_to_an_account_whose_cooldown_ended_during_the_turn,
     leaves_agy_alone_without_accounts,
     orders_and_removes_accounts,
+    switches_once_the_other_turns_end,
+    keeps_quota_groups_apart,
+    lists_remaining_quota,
+    tells_tern_about_the_account_and_quota,
+    opens_a_usage_dialog_in_tern,
     opens_new_sessions_on_the_chosen_model,
     signs_in_to_an_mcp_server_again,
 ):

@@ -1,0 +1,348 @@
+/* The values of omp's usage panel, as Tern styles it. */
+.card {
+  position: absolute;
+  /* room below for the chip Tern shows the parked chat as */
+  top: calc(50% - 24px);
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  width: min(960px, calc(100% - 24px));
+  max-height: calc(100% - 72px);
+  border-radius: 16px;
+  background: var(--bg-4);
+  color: var(--t1);
+  box-shadow:
+    0 0 0 1px var(--l2),
+    0 24px 72px -24px rgb(0 0 0 / 72%);
+  font: 13px/1.4 var(--sans);
+  letter-spacing: -0.003em;
+  animation: pop 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--l1);
+  font-weight: 550;
+  font-size: 15px;
+}
+
+.icon {
+  display: flex;
+  color: var(--t3);
+}
+
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.tabs {
+  display: flex;
+  height: 28px;
+  margin-right: auto;
+  overflow: hidden;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--l2);
+}
+
+.tab {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--t3);
+  font: 500 13px/1 var(--sans);
+}
+
+.tab + .tab {
+  box-shadow: inset 1px 0 0 var(--l2);
+}
+
+.tab:hover {
+  color: var(--t2);
+}
+
+.tab.on {
+  background: var(--fill-2);
+  color: var(--t1);
+}
+
+.age {
+  color: var(--t4);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--fill-2);
+  color: var(--t1);
+  font: 500 13px var(--sans);
+}
+
+.btn:hover {
+  background: var(--fill-3);
+}
+
+.page.hidden {
+  display: none;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  row-gap: 14px;
+  margin-bottom: 24px;
+  padding: 14px 0;
+  border-radius: 12px;
+  background: var(--bg-1);
+  box-shadow: inset 0 0 0 1px var(--l1);
+}
+
+.stat {
+  min-width: 0;
+  padding: 0 18px;
+  border-left: 1px solid var(--l1);
+}
+
+.stat:first-child {
+  border-left: 0;
+}
+
+.stat-label {
+  color: var(--t3);
+  font-weight: 500;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.stat-value {
+  overflow: hidden;
+  margin: 3px 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 550;
+  font-size: 22px;
+  line-height: 30px;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.unit {
+  color: var(--t3);
+  font-weight: 400;
+  font-size: 13px;
+  letter-spacing: 0;
+}
+
+.stat-sub {
+  overflow: hidden;
+  color: var(--t3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.section {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 28px;
+  padding-bottom: 4px;
+}
+
+.section-title {
+  font-weight: 550;
+}
+
+.section-meta {
+  color: var(--t3);
+  font-size: 12px;
+}
+
+/* a narrow pane puts an account's limits under its name */
+.provider {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+  align-items: flex-start;
+  padding: 10px 0;
+  border-top: 1px solid var(--l1);
+}
+
+.windows {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.who {
+  flex: 0 0 188px;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 20px;
+}
+
+.dot {
+  flex: none;
+  width: 10px;
+  font-size: 10px;
+  text-align: center;
+}
+
+.unknown {
+  color: var(--t4);
+}
+
+.name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 550;
+}
+
+.meta {
+  overflow: hidden;
+  padding-left: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.window {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(48px, 1.3fr) 72px 112px;
+  column-gap: 16px;
+  align-items: center;
+  min-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--t2);
+}
+
+/* color means trouble: a healthy bar fills in quiet ink */
+.track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill-3);
+  color: var(--t3);
+}
+
+.track svg {
+  display: block;
+}
+
+.pct,
+.reset {
+  min-width: 0;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12px;
+}
+
+.dim,
+.reset {
+  color: var(--t4);
+}
+
+.none {
+  padding: 4px 0;
+  color: var(--t3);
+}
+
+.report {
+  padding: 14px 0;
+  border-top: 1px solid var(--l1);
+}
+
+.report:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.report .line {
+  margin-bottom: 8px;
+}
+
+.tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1.4fr);
+  column-gap: 16px;
+  padding: 5px 0 5px 16px;
+  border-top: 1px solid var(--l1);
+  font-variant-numeric: tabular-nums;
+}
+
+.tr > :nth-child(2),
+.tr > :nth-child(3) {
+  text-align: right;
+}
+
+.th {
+  color: var(--t3);
+  font-size: 12px;
+}
+
+.success {
+  color: var(--ok);
+}
+
+.warning,
+.warning .track,
+.warning .figure {
+  color: var(--warn);
+}
+
+.error,
+.error .track,
+.error .figure {
+  color: var(--bad);
+}
+
+.foot {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  padding: 9px 12px;
+  border-top: 1px solid var(--l1);
+}

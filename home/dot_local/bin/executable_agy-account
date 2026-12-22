@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["typer"]
+# dependencies = ["rich", "typer"]
 #
 # [tool.ty.project-manager]
 # script = "uv"
@@ -13,9 +13,11 @@
 `~/.gemini` instead of the system keyring, so the login of an `agy` process is whichever account's
 token is in that file when the process starts. `login` signs an account in and stores its token;
 `run` starts `agy acp` on the first stored account that has quota left and stands between it and the
-ACP client. A turn that ends on a quota error marks its account as exhausted for an hour, and the
-prompt is sent again to an `agy acp` started on the next account, with the client's sessions resumed
-in it. All accounts share the one `~/.gemini`: settings, rules, MCP servers and conversations.
+ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
+error names, and the prompt is sent again to an `agy acp` started on the next account, with the
+client's sessions resumed in it, once no other turn runs on the old one. Gemini models and Claude
+and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
+settings, rules, MCP servers and conversations.
 An MCP server that signs in with OAuth has one login for all of them, kept beside that token
 file; `mcp` signs in to it again when that login ran out.
 
@@ -25,6 +27,7 @@ of agy's `model` option, such as `Orchestrator (Neon)`). The client may still sw
 """
 
 import base64
+import concurrent.futures
 import contextlib
 import datetime
 import fcntl
@@ -33,8 +36,10 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -45,26 +50,36 @@ from pathlib import Path
 from typing import IO, Annotated
 
 import typer
+from rich.console import Console
+from rich.padding import Padding
+from rich.table import Table
+from rich.text import Text
+
+# A quota group, its window, the percent left, and when a used one resets.
+Limit = tuple[str, str, int, float | None]
 
 STORE = (
     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     / "agy-accounts"
 )
 MODEL = os.environ.get("AGY_ACP_MODEL")
+# A pane of Tern's daemon names itself in the first, one of a window in the second.
+IN_TERN = bool(os.environ.get("TERN_PANE") or os.environ.get("TERN_WINDOW_PANE"))
 ACTIVE = Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
 MCP = ACTIVE.with_name("mcp_oauth_tokens.json")
 # Where agy has an MCP server send the browser, to show the code to paste.
 CALLBACK = "https://antigravity.google/oauth-callback"
 FILE_AUTH = {"SSH_TTY": "agy-account"}
-# shortcut: an account is tried again an hour after a quota error, whichever limit it hit; read the
-# reset time from `/usage` if probing an account whose weekly limit is used up gets in the way.
+# How long an account is left alone when the error names no reset time.
 COOLDOWN = 3600
+RESET = re.compile(r"Resets in ((?:\d+[dhms] ?)+)")
 QUOTA = re.compile(
     r"RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|\bcode 429\b|quota (?:limit )?reached|exhausted your quota",
     re.IGNORECASE,
 )
 OPENING = ("session/new", "session/load", "session/resume", "session/fork")
 SETTINGS = ("session/set_model", "session/set_mode", "session/set_config_option")
+GEMINI, THIRD_PARTY = "Gemini", "Claude/GPT"
 
 
 @contextlib.contextmanager
@@ -131,21 +146,78 @@ def activate(state: dict, email: str) -> None:
         write(ACTIVE, token(email).read_bytes())
 
 
-def pick(state: dict, exclude=()) -> str | None:
+def quota_group(model: str | None) -> str:
+    """The quota a model draws on: agy has one for Gemini and one for Claude and GPT."""
+    # shortcut: the session's model decides, so a subagent running out on the other group's model is
+    # counted against this one; read the group from the error if agy starts naming it.
+    third_party = (model or "").lower().startswith(("claude", "gpt"))
+    return THIRD_PARTY if third_party else GEMINI
+
+
+def mark_key(email: str, group: str) -> str:
+    """Where `exhausted` holds the time an account's quota for a group is back."""
+    return email if group == GEMINI else f"{email} {group}"
+
+
+def restore(state: dict, email: str) -> None:
+    for group in (GEMINI, THIRD_PARTY):
+        state["exhausted"].pop(mark_key(email, group), None)
+
+
+def clock(until: float) -> str:
+    # A weekday alone reads as today or tomorrow once the time is most of a week away.
+    day = "%a %d %b" if until - time.time() > 6 * 86400 else "%a"
+    return time.strftime(f"{day} %H:%M", time.localtime(until))
+
+
+def pick(state: dict, exclude=(), group: str = GEMINI) -> str | None:
     """The first account with quota left, else the one whose quota comes back first."""
     now, marks = time.time(), state["exhausted"]
     rest = [email for email in state["order"] if email not in exclude]
-    return min(rest, key=lambda email: max(marks.get(email, 0), now), default=None)
+    if not rest:
+        return None
+    return min(rest, key=lambda email: max(marks.get(mark_key(email, group), 0), now))
 
 
-def mark(email: str) -> None:
+def mark(email: str, group: str, seconds: int = COOLDOWN) -> None:
     with locked():
         state, now = load(), time.time()
         state["exhausted"] = {
             other: until for other, until in state["exhausted"].items() if until > now
         }
-        state["exhausted"][email] = now + COOLDOWN
+        state["exhausted"][mark_key(email, group)] = now + seconds
         save(state)
+
+
+def model_of(result) -> str | None:
+    """The model named by the `configOptions` of a response or update."""
+    options = result.get("configOptions") if isinstance(result, dict) else None
+    return next(
+        (o.get("currentValue") for o in options or [] if o.get("id") == "model"), None
+    )
+
+
+def quota_pools(limits: list[Limit], group: str) -> list[dict]:
+    """The limits as the pools of a `quota/status` answer. Tern always shows the meters of `plan`, so that pool
+    holds the group in use; it shows the other one only when it runs low."""
+    durations = {"5h": "PT5H", "weekly": "P7D"}
+    pools = {}
+    for name, window, percent, until in limits:
+        pool = pools.setdefault(
+            name,
+            {"poolId": "plan" if name == group else name, "label": name, "meters": []},
+        )
+        status = "exceeded" if percent == 0 else "warning" if percent <= 20 else "ok"
+        meter = {
+            "label": f"{window} limit",
+            "usedPercent": 100 - percent,
+            "window": durations.get(window),
+            "status": status,
+        }
+        if until:
+            meter["resetsAt"] = int(until)
+        pool["meters"].append(meter)
+    return list(pools.values())
 
 
 def parse(line: bytes) -> dict:
@@ -172,12 +244,21 @@ class Proxy:
         self.bound = ""  # account the child is signed in to
         self.initialize = None  # params of the client's initialize
         self.opening = {}  # id of an unanswered request that opens a session -> its params
-        self.sessions = {}  # session -> {"open": params that resume it, "settings": {key: (method, params)}}
+        self.sessions = {}  # session -> {"open": params that resume it, "model": name or id, "settings": {key: (method, params)}}
         self.turns = {}  # id of a prompt sent to the child -> the turn
         self.text = {}  # session -> what the agent said in its current turn
         self.serial = 0
         self.held = {}  # id of a request moving a new session to MODEL -> the client's answer opening it
         self.early = {}  # session whose opening answer is held -> what agy said about it meanwhile
+        self.waiting = []  # turns to send once no other turn runs
+        self.notices = False  # whether the client shows notices
+        self.initializing = None  # id of the client's unanswered initialize
+        self.quota_asked = (
+            False  # whether the client asked for quota, and so takes updates of it
+        )
+        self.reports = []  # threads reading quota
+        self.answers = []  # (id, session) of `/usage` turns to end
+        self.group = quota_group(MODEL)  # of the last prompt
         self.launch(email)
 
     def request(self, method: str, params: dict) -> str:
@@ -196,10 +277,22 @@ class Proxy:
         sys.stdout.buffer.write(line)
         sys.stdout.buffer.flush()
 
+    def answers_usage(self, update: dict) -> bool:
+        """Adds `/usage` to the commands agy lists, so that Tern completes it."""
+        commands = update.get("availableCommands")
+        if not isinstance(commands, list) or any(
+            c.get("name") == "usage" for c in commands
+        ):
+            return False
+        description = "Show the quota left on every account"
+        commands.append({"name": "usage", "description": description})
+        return True
+
     def launch(self, email: str) -> None:
         with locked():
             activate(load(), email)
         self.bound = email
+        self.resumed = True  # whether the child has the client's sessions
         child = subprocess.Popen(
             self.command,
             stdin=subprocess.PIPE,
@@ -214,10 +307,18 @@ class Proxy:
             with self.lock:
                 if child is self.child:
                     self.from_child(line)
+                    # A response may be what a waiting prompt waits for.
+                    if "method" not in parse(line):
+                        if self.waiting:
+                            self.flush()
+                        self.release()
         with self.lock:
-            if child is self.child:
-                sys.stdout.flush()
-                os._exit(child.wait())
+            if child is not self.child:
+                return
+            sys.stdout.flush()
+        for report in list(self.reports):
+            report.join()
+        os._exit(child.wait())
 
     def switch(self, email: str) -> dict | None:
         """Replaces the child with one signed in to an account and resumes the client's sessions in it.
@@ -255,35 +356,120 @@ class Proxy:
             ).start()
         return None
 
+    def say(self, session: str | None, text: str, severity: str = "warning") -> None:
+        """Shows the client a note of agy-account's own in a session: as a notice, which is no part of the
+        reply, else as text in it."""
+        if self.notices:
+            update = {"sessionUpdate": "notice", "severity": severity, "title": text}
+        else:
+            update = {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"\n\n> {text}\n\n"},
+            }
+        params = {"sessionId": session, "update": update}
+        self.to_client(encode({"method": "session/update", "params": params}))
+
+    def announce(self) -> None:
+        """Tells the client which account is in use."""
+        status = {
+            "kind": "account",
+            "label": self.bound.split("@")[0],
+            "account": {"email": self.bound},
+        }
+        params = {"authStatus": status}
+        self.to_client(encode({"method": "_auth/status_update", "params": params}))
+
+    def report(self, request=None) -> None:
+        """Tells the client the quota of the account in use: in answer to its `quota/status`, else as an update."""
+        email, group = self.bound, self.group
+
+        def work() -> None:
+            try:
+                limits, resets = usage(email)
+            except OSError:
+                limits, resets = "", {}  # the account was removed meanwhile
+            learn({email: resets})
+            pools = [] if isinstance(limits, str) else quota_pools(limits, group)
+            with self.lock:
+                if request is not None:
+                    self.to_client(encode({"id": request, "result": {"pools": pools}}))
+                elif pools and email == self.bound:
+                    params = {"pools": pools}
+                    self.to_client(
+                        encode({"method": "quota/status_update", "params": params})
+                    )
+
+        # Not a daemon: a query cut off would leave its copy of the login behind.
+        thread = threading.Thread(target=work)
+        self.reports.append(thread)
+        thread.start()
+
+    def flush(self) -> None:
+        """Takes up the prompts that wait for the other turns to end."""
+        waiting, self.waiting = self.waiting, []
+        for turn in waiting:
+            self.dispatch(turn)
+
+    def drop(self, session: str | None) -> None:
+        """Answers a session's waiting prompt as cancelled; agy no longer has it."""
+        for turn in [t for t in self.waiting if session_of(t["params"]) == session]:
+            self.waiting.remove(turn)
+            result = {"stopReason": "cancelled"}
+            self.to_client(encode({"id": turn["id"], "result": result}))
+
     def dispatch(self, turn: dict) -> None:
-        """Sends a prompt to the first account that can take it, or answers it with why none could."""
+        """Sends a prompt to the first account that can take it, keeps it while that needs another `agy` than
+        the one running other turns, or answers it with why no account could."""
+        session = session_of(turn["params"])
         while True:
             with locked():
-                want = pick(load(), turn["tried"])
-            if want == self.bound:
+                state = load()
+            model = self.sessions.get(session, {}).get("model")
+            group = turn["group"] = quota_group(model)
+            # A turn can run for hours: an account it gave up on is asked again once its cooldown is over.
+            now, marks = time.time(), state["exhausted"]
+            out = {e for e in turn["tried"] if marks.get(mark_key(e, group), 0) > now}
+            want = pick(state, out, group)
+            if want == self.bound and self.resumed:
                 break
+            if want is None:
+                if not turn["failure"]:
+                    break
+                if state["order"]:
+                    first = min(state["order"], key=lambda e: marks[mark_key(e, group)])
+                    self.say(
+                        session,
+                        "{}. No account is left. {} is tried again first, {}.".format(
+                            " and ".join(turn["notes"]),
+                            first,
+                            clock(marks[mark_key(first, group)]),
+                        ),
+                    )
+                self.to_client(turn["failure"])
+                return
             # Replacing the child would lose the other turns it is running and the sessions it is opening.
-            if want is None or self.turns or self.held:
-                if turn["failure"]:
-                    self.to_client(turn["failure"])
-                    return
-                break
+            if self.turns or self.held or self.opening:
+                if not turn["failure"]:
+                    break
+                if not turn["waiting"]:
+                    turn["waiting"] = True
+                    self.say(
+                        session,
+                        "{}. Continuing on {} once the other running turns end.".format(
+                            " and ".join(turn["notes"]), want
+                        ),
+                    )
+                self.waiting.append(turn)
+                return
             error = self.switch(want)
             if error is None:
-                if turn["notes"]:
-                    note = "\n\n> {}, continuing on {}.\n\n".format(
-                        "; ".join(turn["notes"]), want
-                    )
-                    update = {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": note},
-                    }
-                    params = {"sessionId": session_of(turn["params"]), "update": update}
-                    self.to_client(
-                        encode({"method": "session/update", "params": params})
-                    )
+                # Tern forgets the limits of the previous account on hearing of another.
+                self.announce()
+                if self.quota_asked:
+                    self.report()
                 break
-            mark(want)
+            self.resumed = False
+            mark(want, group)
             turn["tried"].add(want)
             turn["notes"].append(
                 "{} could not resume the session ({})".format(
@@ -293,7 +479,14 @@ class Proxy:
             turn["failure"] = turn["failure"] or encode(
                 {"id": turn["id"], "error": error}
             )
-        self.text[session_of(turn["params"])] = ""
+        if turn["notes"]:
+            self.say(
+                session,
+                "{}, continuing on {}.".format(" and ".join(turn["notes"]), self.bound),
+                "info",
+            )
+        self.group = turn["group"]
+        self.text[session] = ""
         self.turns[self.request("session/prompt", turn["params"])] = turn
 
     def from_client(self, line: bytes) -> None:
@@ -303,6 +496,14 @@ class Proxy:
             entry = self.sessions.get(session_of(params))
             if method == "initialize":
                 self.initialize = params
+                self.initializing = message.get("id")
+                capabilities = params.get("clientCapabilities") or {}
+                session = capabilities.get("session") or {}
+                self.notices = session.get("notices") is not None
+            elif method == "quota/status" and "id" in message:
+                self.quota_asked = True
+                self.report(message["id"])
+                return
             elif method in OPENING and "id" in message:
                 self.opening[message["id"]] = params
             elif method in SETTINGS and entry:
@@ -310,20 +511,62 @@ class Proxy:
                     method,
                     params,
                 )
-            elif method == "session/close":
-                self.sessions.pop(session_of(params), None)
+                if method == "session/set_model":
+                    entry["model"] = params.get("modelId")
+                elif params.get("configId") == "model":
+                    entry["model"] = params.get("value")
+            elif method in ("session/cancel", "session/close"):
+                self.drop(session_of(params))
+                if method == "session/close":
+                    self.sessions.pop(session_of(params), None)
             elif method == "session/prompt" and "id" in message:
-                self.dispatch(
-                    {
-                        "id": message["id"],
-                        "params": params,
-                        "tried": set(),
-                        "notes": [],
-                        "failure": None,
-                    }
-                )
+                turn = {
+                    "id": message["id"],
+                    "params": params,
+                    "tried": set(),
+                    "notes": [],
+                    "failure": None,
+                    "waiting": False,
+                }
+                # In a Tern pane, `/usage` opens a dialog that the plugin agy-usage draws.
+                tern = IN_TERN and shutil.which("tern")
+                if tern and [b.get("text") for b in params.get("prompt") or []] == [
+                    "/usage"
+                ]:
+                    thread = threading.Thread(target=self.popup, args=(tern, turn))
+                    self.reports.append(thread)
+                    thread.start()
+                else:
+                    self.dispatch(turn)
                 return
         self.to_child(line)
+
+    def popup(self, tern: str, turn: dict) -> None:
+        """Opens the usage dialog and ends the `/usage` turn, or leaves it to agy when Tern cannot."""
+        state, quotas = survey()
+        report = STORE / f"{os.getpid()}.agy-usage"
+        # The plugin opens the dialog over this pane.
+        pane = os.environ.get("TERN_PANE") or os.environ.get("TERN_WINDOW_PANE")
+        shown = {**dialog(state, quotas, self.bound), "pane": int(pane or 0) or None}
+        write(report, json.dumps(shown).encode())
+        opened = subprocess.run(
+            [tern, "open", report], capture_output=True, check=False
+        )
+        with self.lock:
+            if opened.returncode:
+                self.dispatch(turn)
+                return
+            # Tern ends the running turn on the last answer, so this one follows that turn's.
+            self.answers.append((turn["id"], session_of(turn["params"])))
+            self.release()
+
+    def release(self) -> None:
+        """Ends the `/usage` turns whose session runs no other turn."""
+        busy = {session_of(t["params"]) for t in [*self.turns.values(), *self.waiting]}
+        for request, session in [a for a in self.answers if a[1] not in busy]:
+            self.answers.remove((request, session))
+            result = {"stopReason": "end_turn"}
+            self.to_client(encode({"id": request, "result": result}))
 
     def from_child(self, line: bytes) -> None:
         message = parse(line)
@@ -343,7 +586,9 @@ class Proxy:
                         for key in ("cwd", "mcpServers", "additionalDirectories")
                         if key in opened
                     }
-                    self.sessions.setdefault(session, {"settings": {}})["open"] = resume
+                    entry = self.sessions.setdefault(session, {"settings": {}})
+                    entry["open"] = resume
+                    entry["model"] = model_of(result) or entry.get("model")
                     # Only session/new opens a session it does not name. Its answer waits until the session runs
                     # on MODEL, so the client sees that model and sends no prompt to agy's default.
                     if MODEL and "sessionId" not in opened:
@@ -368,6 +613,7 @@ class Proxy:
                 session, result = answer["result"]["sessionId"], message.get("result")
                 if isinstance(result, dict) and "configOptions" in result:
                     answer["result"]["configOptions"] = result["configOptions"]
+                    self.sessions[session]["model"] = model_of(result) or MODEL
                 else:
                     self.sessions[session]["settings"].pop(
                         ("session/set_config_option", "model"), None
@@ -381,31 +627,59 @@ class Proxy:
                 for early in self.early.pop(session):
                     self.to_client(early)
                 return
+            elif request == self.initializing and "result" in message:
+                self.initializing = None
+                # Tern shows the limits of an agent that says it can report them.
+                capabilities = message["result"].setdefault("agentCapabilities", {})
+                capabilities["quota"] = {}
+                self.to_client(encode(message))
+                self.announce()
+                return
             elif request in self.turns:
                 turn = self.turns.pop(request)
                 message["id"] = turn["id"]
                 line = json.dumps(message).encode() + b"\n"
-                if self.out_of_quota(message, session_of(turn["params"])):
-                    mark(self.bound)
+                cooldown = self.cooldown(message, session_of(turn["params"]))
+                if cooldown is not None:
+                    mark(self.bound, turn["group"], cooldown)
                     turn["tried"].add(self.bound)
                     turn["notes"].append(f"{self.bound} is out of quota")
                     turn["failure"] = line
                     self.dispatch(turn)
                     return
+                if self.quota_asked:
+                    self.to_client(line)
+                    self.report()
+                    return
         elif message.get("method") == "session/update":
             update = params.get("update") if isinstance(params, dict) else None
-            if (
-                isinstance(update, dict)
-                and update.get("sessionUpdate") == "agent_message_chunk"
-                and isinstance(content := update.get("content"), dict)
-            ):
-                session = session_of(params)
-                self.text[session] = self.text.get(session, "") + str(
-                    content.get("text") or ""
-                )
+            session = session_of(params)
+            if isinstance(update, dict):
+                if update.get("sessionUpdate") == "agent_message_chunk" and isinstance(
+                    content := update.get("content"), dict
+                ):
+                    self.text[session] = self.text.get(session, "") + str(
+                        content.get("text") or ""
+                    )
+                elif (
+                    update.get("sessionUpdate") == "config_option_update"
+                    and session in self.sessions
+                    and (model := model_of(update))
+                ):
+                    self.sessions[session]["model"] = model
+        if (
+            IN_TERN
+            and message.get("method") == "session/update"
+            and isinstance(params, dict)
+            and isinstance(update := params.get("update"), dict)
+            and update.get("sessionUpdate") == "available_commands_update"
+            and self.answers_usage(update)
+        ):
+            line = json.dumps(message).encode() + b"\n"
         self.to_client(line)
 
-    def out_of_quota(self, message: dict, session) -> bool:
+    def cooldown(self, message: dict, session) -> int | None:
+        """The seconds until the quota a turn ran out of is back, or None for any other end of a turn."""
         # agy ends a turn it could not finish on a line that starts with a warning sign and gives the reason.
         if "error" in message:
             reason = json.dumps(message["error"])
@@ -414,7 +688,16 @@ class Proxy:
             reason = (
                 lines[-1] if lines and lines[-1].lstrip().startswith("\u26a0") else ""
             )
-        return bool(QUOTA.search(reason))
+        if not QUOTA.search(reason):
+            return None
+        reset = RESET.search(reason)
+        if reset is None:
+            return COOLDOWN
+        units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        return sum(
+            int(count) * units[unit]
+            for count, unit in re.findall(r"(\d+)([dhms])", reset[1])
+        )
 
     def serve(self) -> int:
         threading.Thread(
@@ -453,24 +736,263 @@ def login() -> None:
         write(token(email), ACTIVE.read_bytes())
         if email not in state["order"]:
             state["order"].append(email)
+        # Signing an account in again is how its new plan is picked up.
+        restore(state, email)
         save(state)
     typer.echo(f"agy-account: stored {email}")
 
 
-@app.command("list")
-def list_accounts() -> None:
-    """List the stored accounts in the order they are used; `*` marks the one the next prompt goes to."""
+def usage(email: str) -> tuple[list[Limit] | str, dict[str, float | None]]:
+    """The quota an account has left as `agy usage` reports it, or why it is unknown; and for each group when
+    it is back, or None if it has quota left."""
+    # A home holding only this account's login leaves the login in use alone. `unsafe-agy` is agy
+    # outside its sandbox, which would not see that home; this command runs no model or tool.
+    agy = shutil.which("unsafe-agy") or "agy"
+    with tempfile.TemporaryDirectory() as home:
+        login_file = Path(home) / ACTIVE.relative_to(Path.home())
+        write(login_file, token(email).read_bytes())
+        try:
+            done = subprocess.run(
+                [agy, "usage", "--json"],
+                env={**os.environ, **FILE_AUTH, "HOME": home},
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            groups = json.loads(done.stdout)["command"]["data"]["groups"]
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"quota unknown: {error}", {}
+        except (ValueError, KeyError):
+            said = (done.stderr + done.stdout).strip().splitlines()
+            errors = [line for line in said if line.startswith("Error")] or said[-1:]
+            return f"quota unknown: {' '.join(errors) or 'agy said nothing'}", {}
+        finally:
+            if account(login_file) == email:
+                with locked():
+                    write(token(email), login_file.read_bytes())
+    limits, resets = [], {}
+    for group in groups:
+        name = GEMINI if group["name"].startswith("Gemini") else THIRD_PARTY
+        empty = []
+        for bucket in group["buckets"]:
+            left = bucket["remaining_fraction"]
+            percent = int(left * 100)
+            until = None
+            if left < 1 and (reset := bucket.get("reset_time")):
+                until = datetime.datetime.fromisoformat(reset).timestamp()
+            # agy refuses turns with a fraction of a percent left.
+            if percent == 0:
+                empty.append(until)
+            limits.append((name, bucket["window"], percent, until))
+        # An empty limit that names no reset time says nothing about when to try again.
+        untils = [until for until in empty if until is not None]
+        if len(untils) == len(empty):
+            resets[name] = max(untils, default=None)
+    return limits, resets
+
+
+def learn(quotas: dict[str, dict[str, float | None]]) -> dict:
+    """Sets the cooldowns to what agy reports: until the reset of an empty quota, none for one with quota left."""
     with locked():
         state = load()
-    now, chosen = time.time(), pick(state)
+        for email, resets in quotas.items():
+            for group, until in resets.items():
+                if until is None:
+                    state["exhausted"].pop(mark_key(email, group), None)
+                else:
+                    state["exhausted"][mark_key(email, group)] = until
+        save(state)
+    return state
+
+
+def survey() -> tuple[dict, dict]:
+    """Asks every account for its quota, which sets the cooldowns: the state, and what `usage` said of each."""
+    with locked():
+        state = load()
+        keep(state)
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        quotas = dict(zip(state["order"], pool.map(usage, state["order"]), strict=True))
+    return learn({email: resets for email, (_, resets) in quotas.items()}), quotas
+
+
+def resets_at(until: float) -> tuple[str, str]:
+    """When a limit resets, as omp's usage panel says it: the short text and the long one."""
+    then, now = time.localtime(until), time.time()
+    if time.strftime("%x", then) == time.strftime("%x", time.localtime(now)):
+        short = time.strftime("%H:%M", then)
+    elif until - now < 6 * 86400:
+        short = time.strftime("%a %H:%M", then)
+    else:
+        short = f"{then.tm_mday} {time.strftime('%b', then)}"
+    minutes = max(int(until - now) // 60, 0)
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    ahead = f"{days}d{hours}h" if days else f"{hours}h{minutes}m"
+    return (
+        f"resets {short}",
+        f"Resets {time.strftime('%a %d %b %Y, %H:%M', then)} (in {ahead})",
+    )
+
+
+def dialog(state: dict, quotas: dict, current: str) -> dict:
+    """What the plugin agy-usage draws."""
+    windows = {"5h": "5 Hour", "weekly": "Weekly"}
+    accounts = []
     for email in state["order"]:
-        until = state["exhausted"].get(email, 0)
-        note = (
-            time.strftime("  out of quota, tried again at %H:%M", time.localtime(until))
-            if until > now
-            else ""
+        limits, _ = quotas.get(email, ([], {}))
+        rows = [] if isinstance(limits, str) else limits
+        name, _, domain = email.partition("@")
+        shown = []
+        # Gemini before the others, and the shorter window first.
+        for group, window, percent, until in sorted(
+            rows, key=lambda row: (row[0] != GEMINI, row[1] != "5h")
+        ):
+            resets, title = resets_at(until) if until else ("", "")
+            shown.append(
+                {
+                    "label": f"{group} {windows.get(window, window)}",
+                    "left": percent,
+                    "resets": resets,
+                    "title": title,
+                    "until": until,
+                }
+            )
+        accounts.append(
+            {
+                "email": email,
+                "name": name,
+                "domain": f"@{domain}" if domain else "",
+                "current": email == current,
+                "error": limits if isinstance(limits, str) else None,
+                "limits": shown,
+            }
         )
-        typer.echo(f"{'*' if email == chosen else ' '} {email}{note}")
+    return {"current": current, "stats": headlines(accounts), "accounts": accounts}
+
+
+def headlines(accounts: list[dict]) -> list[dict]:
+    """The four figures at the top of the usage dialog."""
+    known = [a for a in accounts if not a["error"]]
+    rows = [(a, limit) for a in known for limit in a["limits"]]
+
+    def stat(label: str, value: str, sub: str, unit="", tone="") -> dict:
+        return {
+            "label": label,
+            "value": value,
+            "unit": unit,
+            "tone": tone,
+            "sub": sub,
+        }
+
+    def of(account: dict, limit: dict) -> str:
+        return f"{limit['label']} · {account['name']}"
+
+    def percent(label: str, account: dict, limit: dict) -> dict:
+        left = limit["left"]
+        tone = "error" if left == 0 else "warning" if left < 25 else ""
+        return stat(label, f"{left}%", of(account, limit), " left", tone)
+
+    stats = []
+    if rows:
+        stats.append(percent("Tightest quota", *min(rows, key=lambda r: r[1]["left"])))
+    ready = [
+        a
+        for a in known
+        if all(x["left"] for x in a["limits"] if x["label"].startswith(GEMINI))
+    ]
+    stats.append(
+        stat(
+            "Accounts ready",
+            str(len(ready)),
+            "can take a Gemini prompt",
+            f" of {len(accounts)}",
+            "" if ready else "error",
+        )
+    )
+    if waiting := [r for r in rows if r[1]["left"] < 100 and r[1]["until"]]:
+        account, limit = min(waiting, key=lambda r: r[1]["until"])
+        stats.append(
+            stat(
+                "Next reset",
+                limit["resets"].removeprefix("resets "),
+                of(account, limit),
+            )
+        )
+    for account, limit in rows:
+        # A current account's first row is its shortest Gemini window.
+        if account["current"]:
+            stats.append(
+                stat(
+                    "In use",
+                    account["name"],
+                    f"{limit['left']}% of {limit['label']} left",
+                )
+            )
+            break
+    return stats
+
+
+@app.command("dialog", hidden=True)
+def print_dialog(current: str = "") -> None:
+    """What the plugin agy-usage asks for to refresh its dialog."""
+    state, quotas = survey()
+    print(json.dumps(dialog(state, quotas, current or pick(state) or "")))
+
+
+@app.command("list")
+def list_accounts() -> None:
+    """List the stored accounts in the order they are used, with the quota each has left, and update their
+    cooldowns. ▶ marks the one the next Gemini prompt goes to."""
+    state, quotas = survey()
+    now, chosen = time.time(), pick(state)
+    console = Console()
+    longest = max(map(len, quotas), default=0)
+    for number, (email, (limits, _)) in enumerate(quotas.items()):
+        if number:
+            console.print()
+        out = [
+            f"{group} until {clock(until)}"
+            for group in (GEMINI, THIRD_PARTY)
+            if (until := state["exhausted"].get(mark_key(email, group), 0)) > now
+        ]
+        header = Text("▶ " if email == chosen else "  ", style="bold cyan")
+        header.append(email, style="bold")
+        if out:
+            header.append(" " * (longest - len(email)))
+            header.append(f"  out of quota: {', '.join(out)}", style="red")
+        console.print(header, soft_wrap=True)
+        if isinstance(limits, str):
+            console.print(Text(f"    {limits}", style="yellow"), soft_wrap=True)
+        else:
+            console.print(Padding(limit_table(limits), (0, 0, 0, 4), expand=False))
+
+
+def limit_table(limits: list[Limit]) -> Table:
+    """One line per limit, with a bar of what is left of it."""
+    table = Table.grid(padding=(0, 2))
+    # Fixed widths line the columns up across accounts.
+    table.add_column(width=10)
+    table.add_column(width=6)
+    table.add_column(width=10)
+    table.add_column(width=4, justify="right")
+    table.add_column()
+    last = None
+    for group, window, percent, until in limits:
+        color = "red" if percent == 0 else "yellow" if percent < 25 else "green"
+        # A sliver of quota still shows as one block.
+        filled = max(percent // 10, 1) if percent else 0
+        bar = Text("█" * filled, style=color)
+        bar.append("░" * (10 - filled), style="bright_black")
+        table.add_row(
+            Text(group if group != last else "", style="bold"),
+            Text(window),
+            bar,
+            Text(f"{percent}%", style=color),
+            Text(f"resets {clock(until)}" if until else "", style="dim"),
+        )
+        last = group
+    return table
 
 
 @app.command()
@@ -496,11 +1018,27 @@ def remove(email: str) -> None:
         if email not in state["order"]:
             raise fail(f"no stored account {email}")
         state["order"].remove(email)
-        state["exhausted"].pop(email, None)
+        restore(state, email)
         save(state)
         token(email).unlink()
         if account(ACTIVE) == email:
             ACTIVE.unlink()
+
+
+@app.command()
+def reset(
+    email: Annotated[
+        str, typer.Argument(help="The account, instead of every stored one.")
+    ] = "",
+) -> None:
+    """Forget that accounts ran out of quota, after an upgrade or an early reset."""
+    with locked():
+        state = load()
+        if email and email not in state["order"]:
+            raise fail(f"no stored account {email}")
+        for each in [email] if email else state["order"]:
+            restore(state, each)
+        save(state)
 
 
 def fetch(url: str, form: dict | None = None) -> dict:
@@ -523,7 +1061,7 @@ def mcp(
         typer.Argument(help="Part of the server's URL, when several are signed in."),
     ] = "",
 ) -> None:
-    """Sign in again to an MCP server whose login ran out; the login serves every account."""
+    """Sign in again to an MCP server whose login ran out. The login serves every account."""
     stored = json.loads(MCP.read_text()) if MCP.exists() else {}
     urls = [url for url in stored if server in url]
     if len(urls) != 1:
@@ -531,7 +1069,7 @@ def mcp(
         # that here too if a first sign-in through `/mcp` in `SSH_TTY=agy-account agy` gets in the way.
         known = (
             ", ".join(stored)
-            or "none; sign in once with /mcp in `SSH_TTY=agy-account agy`"
+            or "none. Sign in once with /mcp in `SSH_TTY=agy-account agy`"
         )
         raise fail(f"{len(urls)} stored MCP logins match {server!r}: {known}")
     url = urls[0]
@@ -595,7 +1133,7 @@ def run(
 ) -> None:
     """Run `agy acp` on a stored account and move its sessions to the next account when one runs out of quota."""
     with locked():
-        email = pick(load())
+        email = pick(load(), group=quota_group(MODEL))
     if email is None:
         # No stored account: agy keeps the login it has in the keyring.
         # shortcut: AGY_ACP_MODEL is not applied here; proxy this case too if it is ever used.

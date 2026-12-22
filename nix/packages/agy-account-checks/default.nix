@@ -16,7 +16,13 @@ in
 # `agy`, and fails this build when it no longer moves a session to the next account.
 runCommand "agy-account-checks"
   {
-    nativeBuildInputs = [ (python3.withPackages (ps: [ ps.typer ])) ];
+    nativeBuildInputs = [
+      (python3.withPackages (ps: [
+        ps.rich
+        ps.typer
+      ]))
+    ];
+
     meta.description = "Checks that agy-account rotates Antigravity CLI accounts";
   }
   ''
