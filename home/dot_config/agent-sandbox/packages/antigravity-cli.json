@@ -8,6 +8,7 @@
       "allow": [
         { "methods": ["GET"], "url": "https://aicode.googleapis.com/v1alpha:fetchConfig", "port": 443, "comment": "global_package" },
         { "methods": ["GET"], "url": "https://aicode.googleapis.com/v1alpha:fetchLicenses", "port": 443, "comment": "global_package" },
+        { "methods": ["GET"], "url": "https://businessaicode.googleapis.com/v1beta:fetchLicenses", "port": 443, "comment": "global_package" },
         { "methods": ["GET"], "url": "https://daily-cloudcode-pa.googleapis.com/v1internal/cascadeNuxes", "port": 443, "comment": "global_package" },
         { "methods": ["POST"], "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAdminControls", "port": 443, "comment": "global_package" },
         { "methods": ["POST"], "url": "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchUserInfo", "port": 443, "comment": "global_package" },
@@ -62,6 +63,16 @@
         "attributes": {
           "service": "gemini",
           "username": "antigravity"
+        },
+        "access": "read",
+        "comment": "global_package"
+      },
+      {
+        "partition": "host",
+        "collection": "default",
+        "attributes": {
+          "service": "gemini",
+          "username": "antigravity-unified"
         },
         "access": "read",
         "comment": "global_package"
