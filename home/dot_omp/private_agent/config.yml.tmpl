@@ -1,9 +1,9 @@
 modelRoles:
-  default: anthropic/claude-opus-5-5:xhigh
-  commit: anthropic/claude-sonnet-5-5:medium
+  default: anthropic/claude-opus-5-6:medium
+  commit: anthropic/claude-sonnet-5-6:medium
   plan: anthropic/claude-fable-5-2:high
   smol: anthropic/claude-haiku-5-5:high
-  task: anthropic/claude-sonnet-5-5:xhigh
+  task: anthropic/claude-sonnet-5-6:high
   slow: anthropic/claude-fable-5-2:high
   advisor: openai-codex/gpt-6-astra:medium
   tiny: anthropic/claude-haiku-5-5:medium
@@ -40,13 +40,13 @@ display:
 compaction:
   thresholdPercent: 80
   thresholdTokens: 500000
-  handoffSaveToDisk: false
+  handoffSaveToDisk: true
   methodOrder:
     - remote
+    - handoff
     - snapcompact
     - soft
     - shake
-    - handoff
   idleEnabled: true
   idleMethodOrder:
     - spotlight
@@ -84,7 +84,7 @@ task:
   maxConcurrency: 0
   workerThreads: 4
   autoParallel: "on"
-  eager: preferred
+  eager: default
 secrets:
   enabled: on
 contextPromotion:
@@ -99,6 +99,7 @@ providers:
     codeMode: "on"
   anthropic:
     slowMode: auto
+    dumpRefusals: true
   openaiResponsesWebsockets: true
   openaiLiveSteering: true
 setupVersion: 3
@@ -172,6 +173,7 @@ security:
   enabled: true
 computer:
   enabled: true
+  display: all
 disabledExtensions:
   - extension-module:herdr-omp-agent-state
   - extension-module:orca-agent-status
@@ -179,8 +181,9 @@ disabledExtensions:
   - extension-module:orca-titlebar-spinner
 composer:
   shape: band
-  predictions: false
+  predictions: true
   providerIcon: true
+  predictionAlternatives: true
 extendedContext: false
 isolation:
   backend: auto
@@ -217,7 +220,7 @@ retry:
       - "@smol"
       - "@default"
 find:
-  enabled: "on"
+  enabled: "auto"
 error:
   notify: "on"
 claudeResets:
@@ -241,6 +244,7 @@ theme:
   dark: dark-celestial-0937
 auth:
   encrypt: true
-personality: pragmatic
+personality: default
 gitlab:
   enabled: true
+interruptMode: immediate
