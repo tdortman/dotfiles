@@ -1,0 +1,457 @@
+// Shortens long tool output of `agy`, for the hook `agy-spotlight`, and trims its long chats, for `agy-account`, with
+// omp's own code and Spotlight login.
+//
+// Usage: BUN_BE_BUN=1 omp run shaper.ts SOCKET
+//
+// `agy-account run` starts one and keeps its stdin open. Each connection to the socket carries one JSON request to
+// shorten a result and gets one JSON answer. A line on stdin, which the sandboxed agent cannot reach, asks to trim a
+// chat that no `agy` has open, or to check that one could be; its answer is a line on stdout. Bun fetches the release of omp's package that the running omp was built from, so shaping
+// always matches the installed omp. The state omp keeps per session is kept per conversation here.
+
+import { Database } from "bun:sqlite";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+type Block = { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: unknown };
+type Message = { role: string; content: Block[]; synthetic?: boolean; toolCallId?: string };
+type Request = {
+	conversation: string;
+	step: number;
+	tool: string;
+	args: Record<string, unknown>;
+	intent: string;
+	text: string;
+	/** What the model gets when nothing is cut. */
+	plain: string;
+	path?: string;
+	range?: string;
+	firstLine?: number;
+	exitCode?: number;
+	/** A file that holds exactly `text`. */
+	artifact?: string;
+	/** Where the caller puts the text a cut hides. */
+	copy: string;
+};
+
+const AGY = join(homedir(), ".gemini/antigravity-cli");
+const generated = (conversation: string) => join(AGY, "brain", conversation, ".system_generated");
+/** Tells from which step on a trimmed chat still holds what its log says. */
+const trimmedFile = (conversation: string) => join(generated(conversation), "spotlight/trimmed.json");
+
+async function load() {
+	const { BUN_BE_BUN: _, ...env } = process.env;
+	const said = Bun.spawnSync([process.execPath, "--version"], { env }).stdout.toString();
+	const version = /omp\/(\S+)/.exec(said)?.[1];
+	if (!version) throw new Error(`omp does not tell its version: ${said}`);
+	const part = (name: string) => import(`@oh-my-pi/pi-coding-agent@${version}/${name}`);
+	const [shape, state, context, access, scorer, options, config, compaction] = await Promise.all(
+		[
+			"spotlight/shape/shape",
+			"spotlight/shape/state",
+			"spotlight/context",
+			"spotlight/access",
+			"spotlight/scorer",
+			"spotlight/settings",
+			"config/settings",
+			"session/compaction/spotlight",
+		].map(part),
+	);
+	const core = await import(`@oh-my-pi/pi-agent-core@${version}`);
+	const settings = await config.Settings.init({ cwd: homedir() });
+	const client = access.createSpotlightClient(settings);
+	return {
+		...shape,
+		...state,
+		...context,
+		...compaction,
+		...core,
+		client,
+		thinking: () => options.cfgSpotlightThinking.get(settings),
+		enabled: () => options.cfgSpotlightExperimentEnabled.get(settings),
+		scorer: () => new scorer.RecordingScorer(client, options.cfgSpotlightThinking.get(settings)),
+	};
+}
+
+let loading: ReturnType<typeof load> | undefined;
+
+/** A conversation of agy as omp's messages, read from the log agy appends to. */
+class Conversation {
+	messages: Message[] = [];
+	/** The first message still in the model's context: a checkpoint replaces all before it. */
+	from = 0;
+	#offset = 0;
+	/** The first step after the chat was last trimmed. */
+	readonly #kept: number;
+
+	constructor(
+		readonly log: string,
+		readonly state: unknown,
+		trimmed: string,
+	) {
+		this.#kept = existsSync(trimmed) ? JSON.parse(readFileSync(trimmed, "utf8")).step : 0;
+	}
+
+	/** Synchronous, so that calls of one turn do not read the same lines twice. */
+	read() {
+		const file = openSync(this.log, "r");
+		try {
+			const added = Buffer.alloc(Math.max(0, fstatSync(file).size - this.#offset));
+			const text = added.subarray(0, readSync(file, added, 0, added.length, this.#offset));
+			const end = text.lastIndexOf(10) + 1;
+			this.#offset += end;
+			for (const line of text.subarray(0, end).toString().split("\n")) if (line) this.#add(JSON.parse(line));
+		} finally {
+			closeSync(file);
+		}
+	}
+
+	#add(entry: any) {
+		const content: Block[] = entry.content ? [{ type: "text", text: entry.content }] : [];
+		if (entry.type === "CHECKPOINT" || entry.step_index < this.#kept) this.from = this.messages.length;
+		if (entry.type === "USER_INPUT") {
+			const asked = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(entry.content ?? "")?.[1];
+			this.messages.push({ role: "user", content: asked ? [{ type: "text", text: asked }] : content });
+		} else if (entry.type === "PLANNER_RESPONSE") {
+			// The steps after a response are its calls, in order.
+			for (const [i, call] of (entry.tool_calls ?? []).entries()) {
+				const command = call.args?.CommandLine;
+				content.push({
+					type: "toolCall",
+					id: String(entry.step_index + 1 + i),
+					name: command ? "bash" : call.name,
+					arguments: command ? { command } : call.args,
+				});
+			}
+			this.messages.push({ role: "assistant", content });
+		} else if (entry.source === "MODEL") {
+			this.messages.push({ role: "toolResult", toolCallId: String(entry.step_index), content });
+		} else {
+			this.messages.push({ role: "user", synthetic: true, content });
+		}
+	}
+}
+
+const conversations = new Map<string, Conversation>();
+
+async function answer(asked: Request) {
+	loading ??= load();
+	const omp = await loading;
+	if (!omp.enabled()) return {};
+	// The sandboxed agent can reach the socket too, so it names a conversation and not a file.
+	if (!/^[\w-]+$/.test(asked.conversation)) throw new Error("not a conversation");
+	let chat = conversations.get(asked.conversation);
+	if (!chat) {
+		const log = join(generated(asked.conversation), "logs/transcript_full.jsonl");
+		chat = new Conversation(log, omp.newShapeState(), trimmedFile(asked.conversation));
+		conversations.set(asked.conversation, chat);
+	}
+	chat.read();
+	omp.syncSeen(chat.state, chat.messages.slice(chat.from));
+
+	const { tool, text, args } = asked;
+	const path = asked.path && asked.path + (asked.range ? `:${asked.range}` : "");
+	const command = tool === "bash" ? String(args.CommandLine) : tool === "read" ? undefined : omp.callSummary(tool, args);
+	const id = String(asked.step);
+	const context = omp.buildCallContext(chat.messages, id, command ?? `read ${path}`, asked.intent);
+	const lines = text.split("\n");
+	const read = asked.path && {
+		path: asked.path,
+		lines,
+		shown: lines,
+		firstLine: asked.firstLine,
+		selected: Boolean(asked.range),
+	};
+	let copy: string | undefined;
+	const save = async (whole: string) => {
+		copy = whole;
+		return asked.copy;
+	};
+	const outcome = await omp.shapeResult(
+		{
+			tool,
+			text,
+			command,
+			toolCallId: id,
+			cwd: typeof args.Cwd === "string" ? args.Cwd : undefined,
+			exitCode: asked.exitCode,
+			artifact: asked.artifact,
+			...(read && { path, read }),
+		},
+		context,
+		omp.scorer(),
+		chat.state,
+		{ save },
+		undefined,
+		false,
+		{ text: asked.plain, tokens: omp.countTokens(asked.plain) },
+	);
+	if (outcome.capped || outcome.text === text) return {};
+	return {
+		text: outcome.text,
+		copy,
+		saved: omp.countTokens(asked.plain) - outcome.outTokens,
+		scores: outcome.lines?.scores ?? [],
+		why: (outcome.lines?.why ?? []).map((reason?: string) => reason ?? "-").join(""),
+		kept: (outcome.lines?.kept ?? []).filter(Boolean).length,
+	};
+}
+
+/** A protobuf message as its fields: number, wire type, and the value as it is stored. */
+type Field = [number: number, wire: number, value: Buffer];
+
+function varint(bytes: Buffer, at: number): [value: number, next: number] {
+	for (let value = 0, scale = 1; at < bytes.length; scale *= 128) {
+		const byte = bytes[at++];
+		value += (byte & 127) * scale;
+		if (byte < 128) return [value, at];
+	}
+	throw new Error("a stored step ends early");
+}
+
+function encode(value: number): Buffer {
+	const bytes: number[] = [];
+	for (; value > 127; value = Math.floor(value / 128)) bytes.push((value % 128) | 128);
+	return Buffer.from([...bytes, value]);
+}
+
+function fields(bytes: Buffer): Field[] {
+	const out: Field[] = [];
+	for (let at = 0; at < bytes.length;) {
+		let key: number;
+		let end: number;
+		[key, at] = varint(bytes, at);
+		const wire = key % 8;
+		if (wire === 0) end = varint(bytes, at)[1];
+		else if (wire === 1) end = at + 8;
+		else if (wire === 5) end = at + 4;
+		else if (wire === 2) {
+			let length: number;
+			[length, at] = varint(bytes, at);
+			end = at + length;
+		} else throw new Error(`a stored step has wire type ${wire}`);
+		if (end > bytes.length) throw new Error("a stored step ends early");
+		out.push([Math.floor(key / 8), wire, bytes.subarray(at, end)]);
+		at = end;
+	}
+	return out;
+}
+
+const message = (parts: Field[]) =>
+	Buffer.concat(
+		parts.flatMap(([number, wire, value]) => [
+			encode(number * 8 + wire),
+			...(wire === 2 ? [encode(value.length)] : []),
+			value,
+		]),
+	);
+
+/** Every value at a path of field numbers. */
+function values(bytes: Buffer, [first, ...rest]: number[]): Buffer[] {
+	const found = fields(bytes).filter(([number, wire]) => number === first && wire === 2);
+	return found.flatMap(([, , value]) => (rest.length ? values(value, rest) : [value]));
+}
+
+/** The message with each value at a path replaced; `change` gets the value and which one at the path it is. */
+function change(bytes: Buffer, path: number[], replace: (value: Buffer, nth: number) => Buffer): Buffer {
+	let nth = 0;
+	const walk = (part: Buffer, [first, ...rest]: number[]): Buffer =>
+		message(
+			fields(part).map(([number, wire, value]) => {
+				if (number !== first || wire !== 2) return [number, wire, value];
+				return [number, wire, rest.length ? walk(value, rest) : replace(value, nth++)];
+			}),
+		);
+	return walk(bytes, path);
+}
+
+// The types of agy's stored steps, and where in one its texts are.
+const USER = 14;
+const REPLY = 15;
+const SUMMARY = 23;
+const TOOL = 132;
+const ASKED = [19, 2];
+const SAID = [
+	[20, 1],
+	[20, 8],
+];
+const CALL = [20, 7];
+/** The call a tool step answers: its id, name and arguments are fields 1 to 3, as in {@link CALL}. */
+const ANSWERED = [5, 4];
+const RESULT = [140, 2, 1];
+
+/** A call under the name and arguments by which omp knows reads that a later one replaces, and skills. */
+function known(name: string, args: Record<string, any>): { name: string; arguments: Record<string, unknown> } {
+	if (args.CommandLine) return { name: "bash", arguments: { command: args.CommandLine } };
+	const path = args.Path;
+	if (typeof path !== "string") return { name, arguments: args };
+	if (name === "edit_file") return { name: "edit", arguments: { ...args, path } };
+	if (name === "write_file") return { name: "write", arguments: { path, content: args.Content } };
+	if (name !== "read_file") return { name, arguments: args };
+	if (/\/(?:skills|rules)\//.test(path)) return { name: "read", arguments: { path: `skill://${path}` } };
+	const range = args.StartLine || args.EndLine ? `:${args.StartLine ?? 1}-${args.EndLine ?? ""}` : "";
+	return { name: "read", arguments: { path: path + range } };
+}
+
+const open = (conversation: string, options: object) =>
+	new Database(join(AGY, "conversations", `${conversation}.db`), options);
+
+/** What the model gets of a stored chat, as omp's entries, with the steps they come from. */
+function stored(db: Database) {
+	type Row = { idx: number; step_type: number; step_format: number; step_payload: Uint8Array };
+	const rows = db
+		.query("select idx, step_type, step_format, step_payload from steps order by idx")
+		.all() as Row[];
+	// The model gets nothing from before agy's last summary.
+	const sent = rows.slice(Math.max(0, rows.findLastIndex((row) => row.step_type === SUMMARY)));
+	const entries: any[] = [];
+	const steps = new Map<number, { payload: Buffer; entry: any; calls: string[] }>();
+	for (const row of sent) {
+		const payload = Buffer.from(row.step_payload ?? []);
+		if (row.step_format !== 0 || !message(fields(payload)).equals(payload)) {
+			throw new Error("a stored step is written in another way");
+		}
+		const text = (path: number[]) => values(payload, path).map(String).join("\n");
+		const content: any[] = [];
+		const calls: string[] = [];
+		let said: any;
+		if (row.step_type === USER) said = { role: "user", content: [{ type: "text", text: text(ASKED) }] };
+		else if (row.step_type === REPLY) {
+			if (text(SAID[0])) content.push({ type: "text", text: text(SAID[0]) });
+			for (const call of values(payload, CALL)) {
+				const [id, name, args] = [1, 2, 3].map((field) => String(values(call, [field])[0] ?? ""));
+				calls.push(id);
+				content.push({ type: "toolCall", id, ...known(name, JSON.parse(args || "{}")) });
+			}
+			said = { role: "assistant", content };
+		} else if (row.step_type === TOOL && values(payload, RESULT).length === 1) {
+			const [id, name, args] = [1, 2, 3].map((field) => text([...ANSWERED, field]));
+			const toolName = known(name, JSON.parse(args || "{}")).name;
+			said = { role: "toolResult", toolCallId: id, toolName, isError: false };
+			said.content = [{ type: "text", text: text(RESULT) }];
+		} else continue;
+		const entry = { type: "message", id: String(row.idx), parentId: null, timestamp: "", message: said };
+		entries.push(entry);
+		steps.set(row.idx, { payload, entry: structuredClone(entry), calls });
+	}
+	return { rows, entries, steps };
+}
+
+/** Whether a chat is stored in the way that {@link trim} knows, told by its results of tools, if it has any yet. */
+async function check({ check: conversation }: { check: string }) {
+	const log = join(generated(conversation), "logs/transcript_full.jsonl");
+	const logged = new Conversation(log, undefined, trimmedFile(conversation));
+	logged.read();
+	const results = logged.messages.slice(logged.from).filter((said) => said.role === "toolResult").length;
+	if (!results) return { checked: false };
+	const db = open(conversation, { readonly: true });
+	try {
+		const { entries } = stored(db);
+		const calls = entries.flatMap(({ message }) => message.content.map((block: any) => block.type === "toolCall" && block.id));
+		const known = entries.some(({ message }) => message.role === "toolResult" && calls.includes(message.toolCallId));
+		if (!known) throw new Error("no result of a tool is where it used to be");
+		// The hook agy-spotlight reads it there.
+		if (!/"input_tokens":\s*\d/.test(readFileSync(log, "utf8"))) throw new Error("its log does not tell the size of a chat");
+		return { checked: true };
+	} finally {
+		db.close();
+	}
+}
+
+/** Cuts a stored chat down to `target` tokens in place, as omp's `spotlight` compaction does. */
+async function trim({ conversation, target, query }: { conversation: string; target: number; query?: string }) {
+	loading ??= load();
+	const omp = await loading;
+	const db = open(conversation, { readwrite: true });
+	try {
+		const { rows, entries, steps } = stored(db);
+		const { plan, ranking } = await omp.planSpotlightCompaction(
+			entries,
+			new omp.Tokenizer(),
+			{ ...omp.AGGRESSIVE_SHAKE_CONFIG, targetTokens: target },
+			{ client: omp.client, query, thinking: omp.thinking(), artifactId: "0" },
+		);
+		// A chat that stays about as long would be trimmed again at once.
+		if (plan.tokensAfter > plan.tokensBefore * 0.8) throw new Error("too little of the chat can be cut");
+
+		const next = rows[rows.length - 1].idx + 1;
+		const folder = join(generated(conversation), "spotlight");
+		const copy = join(folder, `trimmed-${next}.txt`);
+		const backup = join(AGY, "spotlight-backups", `${conversation}.db`);
+		mkdirSync(folder, { recursive: true });
+		mkdirSync(join(AGY, "spotlight-backups"), { recursive: true });
+		rmSync(backup, { force: true });
+		db.query("vacuum into ?").run(backup);
+		const regions = plan.artifactRegions.map(
+			(region: any, i: number) => `### region ${i + 1} (${region.label})\n\n${region.originalText}\n`,
+		);
+		writeFileSync(copy, regions.join("\n"));
+		omp.applyShakeRegions(plan.items);
+
+		const cut = new Map(entries.map((entry) => [Number(entry.id), entry.message]));
+		const link = (text: string) => Buffer.from(text.replaceAll("local://0.log", copy));
+		const said = (from: any) => from.content.find((block: any) => block.type === "text")?.text ?? "";
+		const emptied = new Set<string>();
+		for (const now of cut.values()) {
+			if (now.role !== "assistant") continue;
+			for (const block of now.content) {
+				if (block.type === "toolCall" && !Object.keys(block.arguments).length) emptied.add(block.id);
+			}
+		}
+		const update = db.query("update steps set step_payload = ? where idx = ?");
+		db.transaction(() => {
+			for (const [idx, { payload, entry, calls }] of steps) {
+				const now = cut.get(idx);
+				const changed = said(now) !== said(entry.message);
+				let bytes = payload;
+				if (now.role === "toolResult") {
+					if (changed) bytes = change(bytes, RESULT, () => link(said(now)));
+					if (emptied.has(now.toolCallId)) bytes = change(bytes, [...ANSWERED, 3], () => Buffer.from("{}"));
+				} else if (now.role === "assistant") {
+					if (changed) for (const path of SAID) bytes = change(bytes, path, () => link(said(now)));
+					bytes = change(bytes, [...CALL, 3], (args, nth) => (emptied.has(calls[nth]) ? Buffer.from("{}") : args));
+				} else if (changed) bytes = change(bytes, ASKED, () => link(said(now)));
+				if (!bytes.equals(payload)) update.run(bytes, idx);
+			}
+		})();
+		writeFileSync(trimmedFile(conversation), JSON.stringify({ step: next }));
+		conversations.delete(conversation);
+		return { before: plan.tokensBefore, after: plan.tokensAfter, ranked: ranking.usedSpotlight };
+	} finally {
+		db.close();
+	}
+}
+
+const server = createServer({ allowHalfOpen: true }, (socket) => {
+	const chunks: Buffer[] = [];
+	socket.on("error", (error) => console.error(`agy-spotlight: ${error.message}`));
+	socket.on("data", (chunk) => chunks.push(chunk));
+	socket.on("end", async () => {
+		try {
+			socket.end(JSON.stringify(await answer(JSON.parse(Buffer.concat(chunks).toString()))));
+		} catch (error) {
+			console.error(`agy-spotlight: ${error}`);
+			socket.end(JSON.stringify({ error: String(error) }));
+		}
+	});
+});
+server.listen(process.argv[2]);
+// agy-account holds the other end: without it nobody asks.
+for await (const line of createInterface({ input: process.stdin })) {
+	const asked = JSON.parse(line);
+	const done = await ("check" in asked ? check(asked) : trim(asked)).catch((error) => ({ error: String(error) }));
+	process.stdout.write(`${JSON.stringify(done)}\n`);
+}
+process.exit();

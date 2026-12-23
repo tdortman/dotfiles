@@ -10,7 +10,9 @@ refused. A prompt is answered with one line naming the account, the turn and the
 warning (`account model` runs out for that model only), and those under `signed_out` refuse to open
 or resume a session. The account under `outlasts` works on a prompt until every account's cooldown
 is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled. One that
-starts with `hook ` is the payload of a PostToolUse hook, and answered with what `$HOOK` says to it.
+starts with `hook ` is the payload of a PostToolUse hook, and answered with what `$HOOK` says to it. `grow N` has the
+model's last call take N tokens, `delegate N` that of a subagent, and `$HOOK` then may stop the turn. `$HOME/fake-agy-starts.json`
+lists the size at which each `agy acp` was told to summarize its chats.
 """
 
 import datetime
@@ -38,7 +40,62 @@ def send(message):
     sys.stdout.flush()
 
 
+def hooked(event, session, root, **fields):
+    """What `$HOOK` answers to an event of a chat."""
+    payload = {
+        "hookEventName": event,
+        "conversationId": session,
+        "rootConversationId": root,
+        "artifactDirectoryPath": str(token_file.with_name("brain") / session),
+        **fields,
+    }
+    said = subprocess.run(
+        [sys.executable, os.environ["HOOK"]],
+        input=json.dumps(payload),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(said)
+
+
+def grow(session, tokens):
+    """Logs a call of the model that took that many tokens."""
+    brain = token_file.with_name("brain") / session / ".system_generated"
+    (brain / "logs").mkdir(parents=True, exist_ok=True)
+    trimmed = read(brain / "spotlight" / "trimmed.json", {"step": 0})["step"]
+    now = datetime.datetime.now(datetime.UTC).isoformat()
+    call = {"type": "PLANNER_RESPONSE", "step_index": trimmed + 5, "created_at": now}
+    call |= {"input_tokens": 10_000, "cache_read_tokens": int(tokens) - 10_000}
+    with (brain / "logs" / "transcript_full.jsonl").open("a") as log:
+        log.write(json.dumps(call) + "\n")
+
+
+def stopped(session, said):
+    """Whether the hook stops a turn, after the calls of the model that the prompt asks for."""
+    what, _, tokens = said.partition(" ")
+    if what == "grow":
+        grow(session, tokens)
+    elif what == "delegate":
+        grow("sub-1", tokens)
+        grow("sub-2", 20_000)
+        # The first call of a round is never stopped: agy would start it over and over.
+        assert hooked("PreInvocation", "sub-1", session, invocationNum=0) == {}
+        for chat in ("sub-1", "sub-2"):
+            stop = hooked("PreInvocation", chat, session, invocationNum=1)
+            assert stop == {"terminationBehavior": "terminate"}, (chat, stop)
+        assert hooked("PreInvocation", session, session, invocationNum=0) == {}
+        told = hooked("PreToolUse", session, session, toolCall={"name": "send_message"})
+        assert told["decision"] == "deny", told
+    else:
+        return False
+    return bool(hooked("PreInvocation", session, session, invocationNum=1))
+
+
 def serve():
+    starts = read(home / "fake-agy-starts.json", [])
+    starts.append(os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE"))
+    (home / "fake-agy-starts.json").write_text(json.dumps(starts))
     if "SSH_TTY" in os.environ:
         login = read(token_file, {})
         account = login.get("id_token_email")
@@ -134,9 +191,14 @@ def serve():
                     text=True,
                     check=False,
                 ).stdout
+            elif stopped(session, said):
+                text = ""
             else:
                 turns[session] += 1
                 text = f"{account} answers turn {turns[session]} on {model}\n"
+                if said.startswith("Continue."):
+                    others = [chat for chat in ("sub-1", "sub-2") if chat in said]
+                    text = " ".join([account, "goes on", *others]) + "\n"
             update = {
                 "sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": text},

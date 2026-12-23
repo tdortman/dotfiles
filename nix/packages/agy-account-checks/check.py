@@ -6,12 +6,12 @@ AGY_ACCOUNT is the command that runs agy-account, and `$HOOK` the script agy-spo
 """
 
 import base64
+import datetime
 import hashlib
 import http.server
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import tempfile
@@ -344,7 +344,23 @@ def opens_new_sessions_on_the_chosen_model():
     assert client.prompt("one")[1] == f"{A} answers turn 1 on m3\n"
     home.script(exhausted=[A])
     assert client.prompt("two")[1].endswith(f"{B} answers turn 2 on m3\n")
+    chosen = {"sessionId": client.session, "configId": "model", "value": "m4"}
+    client.call("session/set_config_option", chosen)
     client.close()
+
+    # An earlier session opens on the model it ran on, one from before that was kept on the chosen one.
+    earlier = {"sessionId": client.session, "cwd": str(home.path), "mcpServers": []}
+    kept = home.path / ".local/share/agy-accounts/models" / client.session
+    kept.rename(home.path / "kept")
+    for method, model in (("session/load", "m3"), ("session/resume", "m4")):
+        client = Client(home)
+        opened = client.call(method, earlier)[0]["result"]
+        assert opened["configOptions"][0]["currentValue"] == model, opened
+        client.session = earlier["sessionId"]
+        assert client.prompt("again")[1].endswith(f" on {model}\n"), model
+        client.close()
+        if model == "m3":
+            (home.path / "kept").replace(kept)
 
     # A model agy refuses still opens the session, on agy's default.
     home = Home()
@@ -568,123 +584,286 @@ def refreshes_quota_and_leaves_an_empty_account():
     client.close()
 
 
-def shortens_long_tool_output():
+def shaping_home():
+    """A home with a stand-in for `omp run shaper.ts`, which fetches omp's package and asks a paid service. It keeps
+    the first line of a result and notes each request; it trims a chat from 400K to 60K tokens, unless told to fail."""
     home = Home()
+    asked = home.path / "asked.json"
+    (home.path / "bin/unsafe-omp").write_text(f"""#!{sys.executable}
+import json, os, socket, sys, threading
+assert os.environ["BUN_BE_BUN"] == "1" and sys.argv[1] == "run", sys.argv
+def serve():
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(sys.argv[3])
+    server.listen()
+    while True:
+        client = server.accept()[0]
+        got = json.loads(client.makefile("rb").read())
+        open({str(asked)!r}, "w").write(json.dumps(got))
+        lines = got["text"].split("\\n")
+        answer = {{"text": lines[0] + "\\n[cut: " + got["copy"] + "]", "copy": got["text"], "saved": 1500, "kept": 1,
+                  "scores": [None, *range(1, len(lines))], "why": "a" + "f" + "b" * (len(lines) - 2)}}
+        if "fail" in got["intent"]:
+            answer = {{"error": "no ranking"}}
+        elif "keep" in got["intent"]:
+            answer = {{}}
+        client.sendall(json.dumps(answer).encode())
+        client.close()
+threading.Thread(target=serve, daemon=True).start()
+for line in sys.stdin:
+    got = json.loads(line)
+    if "check" in got:
+        print(json.dumps({{"error": "moved"}} if os.path.exists({str(home.path / "moved")!r}) else {{"checked": True}}), flush=True)
+        continue
+    open({str(home.path / "trims")!r}, "a").write(line)
+    if os.path.exists({str(home.path / "fail")!r}):
+        print(json.dumps({{"error": "unknown format"}}), flush=True)
+        continue
+    folder = os.path.expanduser("~/.gemini/antigravity-cli/brain/") + got["conversation"] + "/.system_generated/spotlight"
+    os.makedirs(folder, exist_ok=True)
+    open(folder + "/trimmed.json", "w").write(json.dumps({{"step": 100 * len(open({str(home.path / "trims")!r}).readlines())}}))
+    print(json.dumps({{"before": 400000, "after": 60000, "ranked": True}}), flush=True)
+open({str(home.path / "ended")!r}, "w").close()
+""")
+    (home.path / "bin/unsafe-omp").chmod(0o755)
+    shaper = home.path / ".local/share/agy-spotlight/shaper.ts"
+    shaper.parent.mkdir(parents=True)
+    shaper.touch()
+    hook = home.path / "bin/agy-spotlight"
+    hook.write_text(f'#!/bin/sh\nexec {sys.executable} {os.environ["HOOK"]} "$@"\n')
+    hook.chmod(0o755)
+    return home
+
+
+def shortens_long_tool_output():
+    home = shaping_home()
     home.login(A)
-    # Stands in for `omp spot`, a paid service: it ranks the lines that say `needle` first.
-    script = (
-        f"#!{sys.executable}\nimport json, sys\n"
-        "print(json.dumps({'scores': [float('needle' in l) for l in sys.stdin.read().split(chr(10))]}))\n"
-    )
-    for name in ("omp", "unsafe-omp"):
-        (home.path / "bin" / name).write_text(script)
-        (home.path / "bin" / name).chmod(0o755)
+    asked = home.path / "asked.json"
     client = Client(home)
-    artifacts = home.path / "brain"
+    while not list(home.path.glob(".gemini/antigravity-cli/*.sock")):
+        time.sleep(0.05)
+    artifacts = home.path / "brain/chat-1"
 
     def hook(name, args, result, step=1):
+        """What the model gets instead of a result, and what the shaper was asked."""
+        asked.unlink(missing_ok=True)
         payload = {
             "toolCall": {"id": f"call_{step}", "name": name, "args": args},
             "stepIdx": step,
             "result": result,
             "error": "",
-            "lastUserInput": "find it",
             "artifactDirectoryPath": str(artifacts),
         }
-        answer = json.loads(client.prompt("hook " + json.dumps(payload))[1])
-        return answer.get("overwriteResult")
+        said = client.prompt("hook " + json.dumps(payload))[1]
+        got = json.loads(asked.read_text()) if asked.exists() else None
+        return json.loads(said).get("overwriteResult") if said else "failed", got
 
-    body = [f"line {n} of the file with some text" for n in range(1, 1001)]
-    body[499] = "the needle"
-    whole = "Showing lines 1-1000 of 1000\n" + "\n".join(body)
-    file = {"Path": "/src/a.rs"}
-    short = hook("read_file", file, whole)
-    assert short.startswith("Showing lines 1-1000 of 1000\nline 1 of"), short[:200]
-    assert "line 495 of" in short and "\nthe needle\n" in short, short
-    assert " hidden]" in short and 13000 < len(short) < 16000, len(short)
-    # Asked for again, the file comes whole; after that it is cut as before.
-    assert hook("read_file", file, whole) is None
-    assert hook("read_file", file, whole) == short
-    # Hidden lines go by their numbers in the file.
-    lines, at = short.splitlines()[1:-1], 1
-    for line in lines:
-        if hidden := re.fullmatch(r"… \[lines (\d+)-(\d+) hidden\]", line):
-            assert int(hidden[1]) == at, (at, line)
-            at = int(hidden[2]) + 1
-        else:
-            assert line == body[at - 1], (at, line)
-            at += 1
-    assert at == 1001, at
-    # A long range is cut too, further than a file. A narrow one that asks for what it hid is not, nor is the same
-    # range again.
-    part = {**file, "StartLine": 301, "EndLine": 700}
-    ranged = "Showing lines 301-700 of 1000\n" + "\n".join(body[300:700])
-    short = hook("read_file", {**part, "Path": "/src/b.rs"}, ranged, step=3)
-    assert "\nthe needle\n" in short and 6000 < len(short) < 8500, len(short)
-    hidden = re.search(r"… \[lines (\d+)-(\d+) hidden\]", short)
-    assert hidden and int(hidden[1]) > 301, short
-    first = int(hidden[1])
-    narrow = "\n".join(
-        line + " and more of it" * 3 for line in body[first - 1 : first + 119]
+    body = "\n".join(f"line {n} of the output" for n in range(1, 201))
+
+    # A file is asked for with its lines and where they start.
+    short, got = hook(
+        "read_file", {"Path": "/src/a.rs"}, f"Showing lines 1-200 of 200\n{body}"
     )
-    narrow = f"Showing lines {first}-{first + 119} of 1000\n{narrow}"
-    asked = {"Path": "/src/b.rs", "StartLine": first, "EndLine": first + 119}
-    assert len(narrow) > 8500 and hook("read_file", asked, narrow, step=4) is None
-    assert hook("read_file", {**asked, "Path": "/src/c.rs"}, narrow, step=5)
-    assert hook("read_file", {**part, "Path": "/src/b.rs"}, ranged, step=6) is None
-    # Instructions are never cut.
-    assert hook("read_file", {"Path": "/x/AGENTS.md"}, whole) is None
+    assert short.startswith("Showing lines 1-200 of 200\nline 1 of the output\n"), short
+    assert (got["conversation"], got["step"]) == ("chat-1", 1), got
+    assert (got["tool"], got["path"], got["firstLine"], got["text"]) == (
+        "read",
+        "/src/a.rs",
+        1,
+        body,
+    ), got
+    assert "range" not in got, got
+    part = {"Path": "/src/a.rs", "StartLine": 301, "EndLine": 500}
+    _, got = hook("read_file", part, f"Showing lines 301-500 of 900\n{body}")
+    assert (got["range"], got["firstLine"]) == ("301-500", 301), got
 
-    # Output is kept in full where the note points, or was put there by agy.
-    short = hook("run_command", {"CommandLine": "build"}, "\r\n".join(body), step=7)
+    # A command's output is asked for without agy's heading, and what is hidden is kept where the cut says.
+    ran = (
+        f"Duration: 2s\nCommand exited with code 3.\n\nCommand output:\n{body}".replace(
+            "\n", "\r\n"
+        )
+    )
+    ran = ran.replace("\r\n", "\n", 4)
+    short, got = hook(
+        "run_command", {"CommandLine": "make", "toolSummary": "Build it"}, ran, step=7
+    )
     copy = artifacts / ".system_generated/steps/7/spotlight.txt"
-    assert "the needle" in short and str(copy) in short and len(short) < 4000, short
-    assert copy.read_text().splitlines()[499] == "the needle"
+    assert (
+        short == f"line 1 of the output\n[cut: {copy}]" and copy.read_text() == body
+    ), short
+    assert (got["tool"], got["intent"], got["exitCode"], got["text"]) == (
+        "bash",
+        "Build it",
+        3,
+        body,
+    ), got
     # What it saved is left for tern-agy-acp, under the call's id.
     (told,) = (artifacts / ".system_generated/spotlight").glob("7-*.json")
     told = json.loads(told.read_text())
-    assert told["title"].endswith(f"spotlight: saved {told['saved']} toks"), told
-    kept = re.search(r"kept (\d+) of 1000 lines · \d+ by score", told["description"])
-    assert kept and f"the {kept[1]} most relevant of 1000" in short, (
-        told,
-        short[-300:],
-    )
-    # A line that the call names shows even where the ranking has it last, and a search is cut further.
-    asked = {"CommandLine": "cd /src && rg text", "toolSummary": "Find lantern"}
-    short = hook("run_command", asked, "\n".join([*body[:700], "a lantern", *body]))
-    assert "\na lantern\n" in short and len(short) < 2700, short
-    # Another agent's report stays whole where other output is cut.
-    report = "\n".join(body[:200])
-    assert hook("run_command", {"CommandLine": "omp -p hi"}, report) is None
-    assert hook("run_command", {"CommandLine": "make"}, report)
+    assert told["saved"] == "~1.5K" and told["title"].endswith(
+        "spotlight: saved ~1.5K toks · Build it"
+    ), told
+    assert "kept 1 of 200 lines · 1 by score · 1 folded · " in told["description"], told
+
+    # Output that agy itself cut is shortened from the file it left.
     full = home.path / "output.txt"
-    full.write_text("\n".join(body))
+    full.write_text(body)
     preview = (
         "The tool's output was truncated due to being too long. You can find the full output in a file at "
         f"file://{full}.\n\nHere is a preview with the middle of the output truncated:\n"
-    ) + "\n".join(body[:250])
-    short = hook("run_command", {"CommandLine": "build"}, preview)
-    assert "the needle" in short and str(full) in short, short
-    assert hook("run_command", {"CommandLine": "ls"}, "a\nb") is None
-
-    # Without a ranking the model gets the output as it was.
-    for name in ("omp", "unsafe-omp"):
-        (home.path / "bin" / name).write_text("#!/bin/sh\nexit 1\n")
-    long = json.dumps(
-        {
-            "toolCall": {
-                "id": "call_9",
-                "name": "run_command",
-                "args": {"CommandLine": "build"},
-            },
-            "stepIdx": 9,
-            "result": "\n".join(body),
-            "artifactDirectoryPath": str(artifacts),
-        }
+    ) + body[:2000]
+    _, got = hook("run_command", {"CommandLine": "build"}, preview)
+    assert (got["text"], got["artifact"], got["plain"]) == (body, str(full), preview), (
+        got
     )
-    assert client.prompt("hook " + long)[1] == ""
+
+    # Short output, instructions and what a cut hid are not even asked about.
+    for name, args, result in (
+        ("run_command", {"CommandLine": "ls"}, "a\nb"),
+        (
+            "read_file",
+            {"Path": "/x/skills/y/SKILL.md"},
+            f"Showing lines 1-200 of 200\n{body}",
+        ),
+        ("read_file", {"Path": str(copy)}, f"Showing lines 1-200 of 200\n{body}"),
+    ):
+        assert hook(name, args, result) == (None, None), args
+    # The model gets the output as it was when nothing is cut, and when shaping fails.
+    assert (
+        hook("run_command", {"CommandLine": "make", "toolSummary": "keep"}, body)[0]
+        is None
+    )
+    # The chat says once that it fails, and again if it does so after it had worked.
+    fail = {"CommandLine": "make", "toolSummary": "fail"}
+    for step, args in (
+        (21, fail),
+        (22, fail),
+        (23, {"CommandLine": "make"}),
+        (24, fail),
+    ):
+        assert (hook("run_command", args, body, step=step)[0] == "failed") == (
+            args is fail
+        )
+    notes = (artifacts / ".system_generated/spotlight").glob("2?-*.json")
+    failed = [
+        n.name[:2] for n in notes if "failed" in json.loads(n.read_text())["title"]
+    ]
+    assert sorted(failed) == ["21", "24"], failed
     client.close()
     assert not list(home.path.glob(".gemini/antigravity-cli/*.sock"))
+    for _ in range(100):
+        if (home.path / "ended").exists():
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the shaper outlives the chat")
+
+
+def trims_a_long_chat_across_accounts():
+    home = shaping_home()
+    home.login(A, B)
+    client = Client(home)
+    brain = home.path / ".gemini/antigravity-cli/brain" / client.session
+    log = brain / ".system_generated/logs/transcript_full.jsonl"
+
+    def trims():
+        """What was asked of the shaper since the last time."""
+        file = home.path / "trims"
+        asked = file.read_text().splitlines() if file.exists() else []
+        file.unlink(missing_ok=True)
+        return [(got["conversation"], got["query"]) for got in map(json.loads, asked)]
+
+    note = "\n\n> Spotlight trimmed the chat from 400K to 60K tokens.\n\n"
+    assert (
+        client.prompt("grow 499000")[1] == f"{A} answers turn 1 on default\n"
+        and not trims()
+    )
+    # At the limit the turn is stopped, the chat trimmed, and the same turn goes on.
+    response, said = client.prompt("grow 501000")
+    assert said == f"{note}{A} goes on\n", said
+    assert response["result"] == {"stopReason": "end_turn"}, response
+    assert trims() == [(client.session, "grow 501000")]
+    # What the log says of the chat before that no longer counts.
+    assert client.prompt("three")[1] == f"{A} answers turn 3 on default\n"
+
+    # A chat of a subagent has all of them stopped, only that one trimmed, and all told to go on.
+    said = client.prompt("delegate 510000")[1]
+    assert said == (
+        "\n\n> Spotlight trimmed a subagent's chat from 400K to 60K tokens.\n\n"
+        f"{A} goes on sub-1 sub-2\n"
+    ), said
+    assert trims() == [("sub-1", "")]
+
+    # On another account the chat is still shortened, and trimmed when it has grown again.
+    home.script(exhausted=[A])
+    assert client.prompt("four")[1].endswith(f"{B} answers turn 5 on default\n")
+    payload = {
+        "toolCall": {"id": "c", "name": "run_command", "args": {"CommandLine": "make"}},
+        "stepIdx": 120,
+        "result": "\n".join(f"line {n} of the output" for n in range(200)),
+        "artifactDirectoryPath": str(brain),
+    }
+    short = json.loads(client.prompt("hook " + json.dumps(payload))[1])
+    assert short["overwriteResult"].startswith("line 0 of the output\n[cut: "), short
+    assert client.prompt("grow 510000")[1] == f"{note}{B} goes on\n" and trims()
+
+    def last_call(tokens, hours):
+        """Has the last call of the model been that long ago."""
+        then = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=hours)
+        call = {"type": "PLANNER_RESPONSE", "step_index": 100_000}
+        call |= {"input_tokens": tokens, "created_at": then.isoformat()}
+        with log.open("a") as file:
+            file.write(json.dumps(call) + "\n")
+
+    # A long chat is trimmed before it takes a prompt if the user was away, and one at the limit in any case.
+    for tokens, hours, due in (
+        (210_000, 0.9, False),
+        (190_000, 9, False),
+        (210_000, 1.1, True),
+        (500_000, 0, True),
+    ):
+        (brain / ".system_generated/spotlight/trimmed.json").unlink(missing_ok=True)
+        last_call(tokens, hours)
+        said = client.prompt("next")[1]
+        assert said.startswith(note if due else f"{B} answers"), (tokens, hours, said)
+        assert f"{B} answers turn" in said, said
+        assert trims() == [(client.session, "next")] * due, (tokens, hours)
+
+    # `/compact` trims and does no more.
+    assert client.prompt("/compact")[1] == note and trims() == [(client.session, "")]
+    starts = json.loads((home.path / "fake-agy-starts.json").read_text())
+    assert set(starts) == {"95%"}, starts
+
+    # A chat that cannot be trimmed stays as it is when that was asked for. Else it goes on too, and is left to agy's
+    # own summary.
+    (home.path / "fail").touch()
+    log.unlink()
+    said = client.prompt("/compact")[1]
+    assert said == "\n\n> The chat stays as it is: unknown format\n\n", said
+    said = client.prompt("grow 510000")[1]
+    assert "agy summarizes long ones: unknown format" in said, said
+    assert said.endswith(f"{B} goes on\n"), said
+    starts = json.loads((home.path / "fake-agy-starts.json").read_text())
+    assert starts[-1] == "500000" and len(trims()) == 2, starts
+    assert client.prompt("grow 510000")[1].startswith(f"{B} answers") and not trims()
+    client.close()
+    assert not list(home.path.glob(".gemini/antigravity-cli/spotlight-*"))
+
+
+def warns_when_agy_stores_chats_differently():
+    home = shaping_home()
+    home.login(A)
+    (home.path / "moved").touch()
+    client = Client(home)
+    # Said after the first turn, long before a chat would have to be trimmed, and once.
+    said = client.prompt("one")[1]
+    assert said.startswith(f"{A} answers turn 1 on default\n"), said
+    assert "cannot trim chats of agy 1.6.1" in said and "moved" in said, said
+    assert "~/.local/share/agy-spotlight/shaper.ts" in said, said
+    assert client.prompt("two")[1] == f"{A} answers turn 2 on default\n"
+    starts = json.loads((home.path / "fake-agy-starts.json").read_text())
+    assert starts == ["95%", "500000"], starts
+    client.close()
 
 
 def opens_a_usage_dialog_in_tern():
@@ -739,6 +918,8 @@ for check in (
     refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
     shortens_long_tool_output,
+    trims_a_long_chat_across_accounts,
+    warns_when_agy_stores_chats_differently,
     opens_new_sessions_on_the_chosen_model,
     signs_in_to_an_mcp_server_again,
 ):

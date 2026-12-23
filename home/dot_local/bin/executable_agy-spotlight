@@ -1,182 +1,94 @@
 #!/usr/bin/env python3
-"""A PostToolUse hook of `agy` that cuts long tool output to the lines Stencil Spotlight ranks highest.
+"""A hook of `agy` that shortens long tool output the way omp does, with omp's own code (PostToolUse), and stops a
+turn and its subagents when a chat got too long, for `agy-account` to trim it and go on (PreInvocation, PreToolUse).
+`--size FOLDER` tells `agy-account` how long a chat is.
 
-`agy-account run` ranks for it, over the socket named in `AGY_SPOTLIGHT`: the hook runs in agy's sandbox,
-where omp cannot start and its credentials must not be. Elsewhere the variable is unset and output stays whole.
-A failure exits nonzero, which agy logs, and the model gets the whole output.
+`agy-account run` starts that code, `shaper.ts`, behind the socket named in `AGY_SPOTLIGHT`: the hook runs in agy's
+sandbox, where omp cannot start and its credentials must not be. Elsewhere the variable is unset and output stays
+whole. A failure exits nonzero, which agy logs, and the model gets the whole output.
 """
 
-import itertools
+import datetime
 import json
 import os
 import re
 import socket
 import sys
+import time
 from pathlib import Path
 
-# The size up to which a result stays whole and the size of a cut, in characters. Those of output are omp's, which
-# tuned them on what its agents read back; a file's and a range's is where a cut still shows most of what is edited
-# later. omp cuts a range to 3000, by what the model says it reads for, which agy's model does not say.
-Limit = tuple[int, int]
-FILE: Limit = (15000, 14000)
-RANGE: Limit = (8000, 7000)
-# A range that brings hidden lines back is shown whole up to this size, as omp does.
-FOLLOW_UP = 12000
-DIFF: Limit = (13000, 12000)
-OUTPUT: Limit = (3900, 3000)
-COMMANDS: list[tuple[re.Pattern, Limit]] = [
-    # Another agent's report is read in full.
-    (re.compile(r"\b(?:omp|claude|agy)\b[^|]*\s(?:-p|--print)\b|\bcodex exec\b"), DIFF),
-    (
-        re.compile(
-            r"^(?:cd \S+ *(?:&&|;) *)?(?:rg|[ef]?grep|ag|git grep|fd|find)\b[^;&\n]*$"
-        ),
-        (2600, 2000),
-    ),
-    (
-        re.compile(
-            r"\b(?:pytest|vitest|jest|ctest|ruff|mypy|tsc|go test|cargo (?:test|clippy|nextest))\b"
-        ),
-        (7800, 6000),
-    ),
-    # A script's output was shaped by the agent that wrote it.
-    (
-        re.compile(r"<<-?\s*['\"]?\w|(?:^|[;&|\n]\s*)(?:python3?|node|perl|ruby)\b"),
-        (7800, 3000),
-    ),
-]
-LINE = 400
-# What the marker of a gap costs.
-MARKER = 40
+SHOWING = re.compile(r"Showing lines (\d+)-\d+ of \d+")
+ENDED = re.compile(
+    r"(?:Duration: .*\n)?Command exited with code (\d+)\.\n\s*(?:Command output:\n)?"
+)
 TRUNCATED = re.compile(
     r"The tool's output was truncated .*? file at file://(\S+?)\.?\n", re.DOTALL
 )
 # Instructions are followed as written, and what agy keeps of a chat is read to get back what was hidden.
-WHOLE = re.compile(
-    r"/(?:skills|rules)/|(?:SKILL|AGENTS|CLAUDE|GEMINI|CONTRIBUTING)\.md|/\.system_generated/|/antigravity-cli/brain/"
-)
-WORD = re.compile(r"[A-Za-z_]\w{3,}")
-SHOWING = re.compile(r"Showing lines (\d+)-\d+ of \d+\s*$")
+WHOLE = re.compile(r"/(?:skills|rules)/|/\.system_generated/|/antigravity-cli/brain/")
+# Nothing shorter is ever cut, so it is not worth asking.
+SHORT = 1500
 
 
-def rank(name: str, query: str, lines: list[str]) -> list[float | None]:
-    request = {"name": name, "query": query, "text": "\n".join(lines)}
+def shape(request: dict) -> dict:
     with socket.socket(socket.AF_UNIX) as server:
-        server.settimeout(15)
+        server.settimeout(18)
         server.connect(os.environ["AGY_SPOTLIGHT"])
         server.sendall(json.dumps(request).encode())
         server.shutdown(socket.SHUT_WR)
         with server.makefile("rb") as answer:
-            scores = json.loads(answer.read())["scores"]
-    # omp ranks the first MiB.
-    return scores + [None] * (len(lines) - len(scores))
-
-
-def named(lines: list[str], intent: str) -> set[int]:
-    """The lines that hold a word of the intent which few lines hold."""
-    asked, holding = set(WORD.findall(intent.lower())), {}
-    for i, line in enumerate(lines):
-        for word in asked.intersection(WORD.findall(line.lower())):
-            holding.setdefault(word, []).append(i)
-    return {i for some in holding.values() if len(some) <= 6 for i in some}
-
-
-def enclosing(lines: list[str], i: int) -> list[int]:
-    """The lines a line is nested under by indentation, such as its function's signature."""
-    found, depth = [], len(lines[i]) - len(lines[i].lstrip())
-    for above in range(i - 1, -1, -1):
-        if not depth:
-            break
-        indent = len(lines[above]) - len(lines[above].lstrip())
-        if lines[above].strip() and indent < depth:
-            found.append(above)
-            depth = indent
-    return found
-
-
-def cut(
-    lines: list[str],
-    scores: list[float | None],
-    budget: int,
-    start: int | None,
-    intent: str,
-) -> tuple[str, str]:
-    """The best lines within a budget with their neighbours, and why each line shows, by omp's
-    letters: `a` its score, `n` the call names it, `s` an end, `c` context; `b` for a hidden one. `start` is the
-    number of the first line of a file, None for output."""
-    lines = [line if len(line) <= LINE else line[:280] + "…" for line in lines]
-    values, total = [score or 0 for score in scores], len(lines)
-    if start is not None:
-        # A file is read for its passages.
-        reach, asked = 5, set()
-        near = [values[max(i - 4, 0) : i + 5] for i in range(total)]
-        values = [sum(some) / len(some) for some in near]
-    else:
-        # Output is read for its single lines: those the call names, then by rank, short ones before long ones.
-        reach, asked = 1, named(lines, intent)
-        for place, i in enumerate(sorted(range(total), key=values.__getitem__)):
-            values[i] = place / total / (len(lines[i]) + 1) ** 0.25 + (i in asked)
-    why, size = ["b"] * total, 0
-    ranked = sorted(range(total), key=values.__getitem__, reverse=True)
-    first = [(None, range(3)), (None, range(total - 4, total))]
-    around = ((i, range(max(i - reach, 0), min(i + reach + 1, total))) for i in ranked)
-    for center, unit in itertools.chain(first, around):
-        if size >= budget:
-            break
-        if new := [i for i in unit if why[i] == "b"]:
-            before, after = max(new[0] - 1, 0), min(new[-1] + 1, total - 1)
-            if why[before] == why[after] == "b":
-                size += MARKER
-            if start is not None:
-                new += [i for i in enclosing(lines, new[0]) if why[i] == "b"]
-            for i in new:
-                why[i] = "s" if center is None else "c"
-            if center in new:
-                why[center] = "n" if center in asked else "a"
-            size += sum(len(lines[i]) + 1 for i in new)
-
-    rows, i = [], 0
-    while i < len(lines):
-        end = i
-        while end < len(lines) and why[end] == "b":
-            end += 1
-        # A marker takes the room of a line or two.
-        if end - i > 2:
-            line = (start or 1) + i
-            rows.append(f"… [lines {line}-{line + end - i - 1} hidden]")
-            i = end
-        else:
-            stop = max(end, i + 1)
-            rows += lines[i:stop]
-            why[i:stop] = ["c" if reason == "b" else reason for reason in why[i:stop]]
-            i = stop
-    return "\n".join(rows), "".join(why)
+            shaped = json.loads(answer.read())
+    if "error" in shaped:
+        raise RuntimeError(shaped["error"])
+    return shaped
 
 
 def compact(count: int) -> str:
     return f"{count / 1000:.1f}K" if count >= 1000 else str(count)
 
 
-def notice(scores: list[float | None], why: str, saved: int) -> dict[str, str]:
-    """What omp says under a result it shortened: the characters saved, as tokens, and its chart of the lines,
-    which the plugin acp-concise shows on hover."""
+def label(request: dict) -> str:
+    """What a call is known by in the chat: Tern puts what is said of several parallel calls below all of them."""
+    args = request["args"]
+    if "path" in request:
+        lines = f":{request['range']}" if "range" in request else ""
+        return Path(request["path"]).name + lines
+    says = (
+        request["intent"]
+        or args.get("CommandLine")
+        or args.get("query")
+        or args.get("ToolName")
+        or request["tool"]
+    )
+    says = " ".join(says.split())
+    return says if len(says) <= 60 else f"{says[:59]}…"
+
+
+def notice(shaped: dict, call: str) -> dict[str, str]:
+    """What omp says under a result it shortened: the tokens saved, and its chart of the lines, which the plugin
+    acp-concise shows on hover."""
+    scores, why, saved = shaped["scores"], shaped["why"], shaped["saved"]
     total, ranks = len(why), {}
     scored = sorted(
         (i for i, score in enumerate(scores) if score is not None),
-        key=lambda i: scores[i] or 0,
+        key=lambda i: scores[i],
     )
     for place, i in enumerate(scored):
         ranks[i] = place / max(len(scored) - 1, 1)
-    # A hidden line in the hottest of ten ranks.
+    # A line cut by its score in the hottest of ten ranks.
     hot = {i for i, rank in ranks.items() if why[i] == "b" and round(rank * 9) == 9}
-    # omp's colours, the most notable first; a bar stands for several lines of a long result.
+    # omp's letters for why a line shows (`a` its score, `n` the call names it, `c` context, `s` an end) or does not
+    # (`r` seen before, `f` folded, `b` cut), the most notable first; a bar stands for several lines of a long result.
     tones = {
         "hot": "var(--error)",
         "a": "var(--accent)",
         "n": "var(--success)",
         "c": "var(--c3)",
         "s": "var(--fg)",
+        "r": "var(--muted)",
+        "f": "var(--muted)",
         "b": "var(--muted)",
+        "-": "var(--muted)",
     }
     bars, paths = min(total, 120), dict.fromkeys(tones, "")
     for bar in range(bars):
@@ -191,112 +103,170 @@ def notice(scores: list[float | None], why: str, saved: int) -> dict[str, str]:
         if path
     )
     width = bars * 4 - 2
-    facts = [f"kept {total - why.count('b')} of {total} lines"]
-    facts += [f"{why.count('a')} by score"] if "a" in why else []
+    facts = [f"kept {shaped['kept']} of {total} lines"]
+    for letter, says in {"a": "by score", "f": "folded", "r": "seen before"}.items():
+        facts += [f"{why.count(letter)} {says}"] if letter in why else []
     facts += [f"{len(hot)} cut though hot"] if hot else []
-    tokens = f"~{compact(saved // 4)}"
+    tokens = f"~{compact(saved)}"
     return {
         "saved": tokens,
-        # Four characters make a token, roughly; omp's star, and its shooting star.
-        "title": f"{chr(0xF1742 if saved > 40000 else 0xF005)} spotlight: saved {tokens} toks",
+        # omp's star, and its shooting star.
+        "title": f"{chr(0xF1742 if saved > 10000 else 0xF005)} spotlight: saved {tokens} toks · {call}",
         "description": f'```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 40" width="{width}" '
         f'height="40">{drawn}</svg>\n```\n\n{" · ".join(facts)}',
     }
 
 
-def wanted(notes: Path, path: str, start: int, count: int, size: int) -> bool:
-    """Whether a read asks for lines that a cut hid from this conversation: the same read again, or a narrow one."""
-    for note in notes.glob("*.json"):
-        told = json.loads(note.read_text())
-        if told.get("path") != path:
-            continue
-        if told["read"] == [start, count]:
-            # Only the read right after a cut: a later one is of a file that changed.
-            note.write_text(json.dumps({**told, "path": None}))
-            return True
-        back = sum(start <= line < start + count for line in told["hidden"])
-        if size <= FOLLOW_UP and back >= max(3, count / 5):
-            return True
-    return False
-
-
-def shorten(call: dict, result: str, task: str, step: Path) -> str | None:
-    """The shortened result of a tool call, or None to leave it whole. `step` is the folder agy keeps for the call,
-    `task` what the user asked for."""
+def shorten(call: dict, result: str, step: Path) -> str | None:
+    """The shortened result of a tool call, or None to leave it whole. `step` is the folder agy keeps for the call."""
     name, args = call["name"], call.get("args") or {}
-    file = name == "read_file"
-    source = args.get("CommandLine") or args.get("Path") or f"{name} {json.dumps(args)}"
-    if WHOLE.search(source):
+    if len(result) < SHORT or WHOLE.search(
+        args.get("CommandLine") or args.get("Path") or ""
+    ):
         return None
-    head, limit, start, whole = "", OUTPUT, None, len(result)
-    notes = step.parent.parent / "spotlight"
-    # What the model says the call is for; it says nothing for a file.
-    intent = args.get("toolSummary") or args.get("query") or ""
-    if file:
-        if args.get("ByteOffset"):
-            return None
+    head, copy = "", step / "spotlight.txt"
+    request = {
+        "conversation": step.parents[2].name,
+        "step": int(step.name),
+        "tool": name,
+        "args": args,
+        "intent": args.get("toolSummary") or "",
+        "plain": result,
+    }
+    if name == "read_file":
         head, _, result = result.partition("\n")
-        ranged = args.get("StartLine") or args.get("EndLine")
-        limit, where = RANGE if ranged else FILE, source
-        showing = SHOWING.match(head)
-        if not showing:
+        showing = SHOWING.fullmatch(head)
+        if args.get("ByteOffset") or not showing:
             return None
-        start = int(showing[1])
+        request |= {
+            "tool": "read",
+            "path": args["Path"],
+            "firstLine": int(showing[1]),
+            "plain": result,
+        }
+        start, end = args.get("StartLine"), args.get("EndLine")
+        if start or end:
+            request["range"] = f"{start or 1}-{end or ''}"
+        head += "\n"
     else:
-        copy = step / "spotlight.txt"
-        truncated = TRUNCATED.match(result)
-        if truncated:
-            copy = Path(truncated[1])
-            result = copy.read_text(errors="replace")
-        if re.search(r"^@@ -", result, re.MULTILINE):
-            limit = DIFF
-        elif command := args.get("CommandLine"):
-            fits = (size for kind, size in COMMANDS if kind.search(command))
-            limit = next(fits, OUTPUT)
-        where = str(copy)
-    lines = result.splitlines()
-    # A few long lines are data that a cut would only break.
-    if len(result) <= limit[0] or len(lines) < 10:
+        if truncated := TRUNCATED.search(result):
+            result = Path(truncated[1]).read_text(errors="replace")
+        if name == "run_command":
+            request["tool"] = "bash"
+        ended = ENDED.match(result)
+        if ended:
+            request["exitCode"] = int(ended[1])
+            result = result[ended.end() :]
+        if truncated and not ended:
+            request["artifact"] = truncated[1]
+    shaped = shape({**request, "text": result.replace("\r\n", "\n"), "copy": str(copy)})
+    if "text" not in shaped:
         return None
-    if start is not None and wanted(notes, source, start, len(lines), len(result)):
-        return None
-    scores = rank(source[:300], intent or task, lines)
-    text, why = cut(lines, scores, limit[1], start, intent)
-    # A cut that saves little against what agy would show is not worth the read it may cost.
-    saved = whole - len(text) - len(head)
-    if saved < (1000 if file else 400):
-        return None
-    if not file and not truncated:
+    if shaped.get("copy") is not None:
         copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text("\n".join(lines))
+        copy.write_text(shaped["copy"])
     # tern-agy-acp shows this under the call.
-    told: dict = {**notice(scores, why, saved)}
-    if start is not None:
-        hidden = [start + i for i, reason in enumerate(why) if reason == "b"]
-        told |= {"path": source, "read": [start, len(lines)], "hidden": hidden}
-    notes.mkdir(parents=True, exist_ok=True)
-    (notes / f"{step.name}-{call['id']}.json").write_text(json.dumps(told))
-    note = (
-        f"[Shortened to the {len(why) - why.count('b')} most relevant of {len(lines)} lines. To see hidden lines, call read_file on "
-        f"{where} with StartLine and EndLine."
-    )
-    if file:
-        note += (
-            " Do that before you edit or draw conclusions about a hidden part, or repeat this call to get it "
-            "whole."
-        )
-    return "\n".join([*([head] if head else []), text, note + "]"])
+    if shaped["saved"] > 0 and shaped["why"]:
+        notes = step.parent.parent / "spotlight"
+        notes.mkdir(parents=True, exist_ok=True)
+        note = json.dumps(notice(shaped, label(request)))
+        (notes / f"{step.name}-{call['id']}.json").write_text(note)
+    return head + shaped["text"]
+
+
+def size(generated: Path) -> dict:
+    """The tokens the model's last call in a chat took, and the seconds since. `generated` is agy's folder of the chat."""
+    trimmed, since = generated / "spotlight" / "trimmed.json", 0
+    if trimmed.exists():
+        since = json.loads(trimmed.read_text())["step"]
+    used, at = 0, None
+    with (generated / "logs" / "transcript_full.jsonl").open("rb") as log:
+        # The last call is near the end.
+        log.seek(max(0, log.seek(0, os.SEEK_END) - (4 << 20)))
+        for line in log.read().split(b"\n"):
+            if b'"PLANNER_RESPONSE"' not in line and b'"CHECKPOINT"' not in line:
+                continue
+            try:
+                step = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # cut off where reading began or agy is writing
+            if step["step_index"] < since or step["type"] == "CHECKPOINT":
+                used = 0
+            elif step.get("input_tokens"):
+                sizes = ("input_tokens", "cache_read_tokens", "output_tokens")
+                used, at = (
+                    sum(step.get(size) or 0 for size in sizes),
+                    step["created_at"],
+                )
+    then = datetime.datetime.fromisoformat(at).timestamp() if at else time.time()
+    return {"used": used, "idle": time.time() - then}
+
+
+def pause(call: dict) -> dict:
+    """What agy is to do before a call of the model or a message to another agent: once a chat of a conversation and
+    its subagents reached the size at which `agy-account` trims it, all of them stop, each before its next call.
+
+    The first call of a round is let through: agy starts a round that was stopped there again and again."""
+    # Only for the chats of that very process: not for an `agy` that a command starts.
+    chats = Path(os.environ["AGY_SPOTLIGHT"]).with_suffix(".json")
+    told = json.loads(chats.read_text()) if chats.exists() else {"chats": []}
+    chat = call["conversationId"]
+    root = call.get("rootConversationId") or chat
+    if root not in told["chats"]:
+        return {}
+    folder = Path(call["artifactDirectoryPath"])
+    word = folder.with_name(root) / ".system_generated" / "spotlight" / "pause"
+    if call["hookEventName"] == "PreToolUse":
+        if not word.exists():
+            return {}
+        # The parent has it continue even if its round ends here.
+        (word / chat).touch()
+        reason = "All agents are paused for a moment. End your turn now; you will be told to continue."
+        return {"decision": "deny", "reason": reason}
+    if not call["invocationNum"]:
+        return {}
+    if size(folder / ".system_generated")["used"] >= told["limit"]:
+        word.mkdir(parents=True, exist_ok=True)
+        (word / chat).write_text("full")
+    elif not word.exists():
+        return {}
+    else:
+        (word / chat).touch()
+    return {"terminationBehavior": "terminate"}
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["--size"]:
+        print(json.dumps(size(Path(sys.argv[2]))))
+        return
     call = json.load(sys.stdin)
+    if call.get("hookEventName") in ("PreInvocation", "PreToolUse"):
+        print(json.dumps(pause(call) if os.environ.get("AGY_SPOTLIGHT") else {}))
+        return
     shorter = None
     if os.environ.get("AGY_SPOTLIGHT") and not call.get("error"):
-        tool = call["toolCall"]
-        task = (call.get("lastUserInput") or "")[:2000]
         steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"
         step = steps / str(call["stepIdx"])
-        shorter = shorten(tool, call.get("result") or "", task, step)
+        notes = step.parent.parent / "spotlight"
+        failed = notes / "failed"
+        try:
+            shorter = shorten(call["toolCall"], call.get("result") or "", step)
+        except Exception as error:
+            # Said once, not under every result; agy only logs it.
+            if not failed.exists():
+                notes.mkdir(parents=True, exist_ok=True)
+                failed.touch()
+                told = {
+                    "saved": "failed",
+                    "title": f"{chr(0xF005)} spotlight: failed, results stay whole",
+                    "description": f"{error!r}. Opening the chat again may help. If not, an agent can fix "
+                    "~/.local/share/agy-spotlight/shaper.ts or ~/.local/bin/agy-spotlight.",
+                }
+                note = notes / f"{step.name}-{call['toolCall']['id']}.json"
+                note.write_text(json.dumps(told))
+            raise
+        if shorter is not None:
+            failed.unlink(missing_ok=True)
     print(json.dumps({} if shorter is None else {"overwriteResult": shorter}))
 
 
