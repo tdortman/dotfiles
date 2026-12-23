@@ -441,7 +441,7 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 
 type Found = { messages: string[]; summary: string };
 /** What language servers found for a conversation since it was last told, by file, and what it was told. */
-type Told = { ledger: { reduce(path: string, found: Found): Found }; found: Map<string, Found>; edits: Map<string, number> };
+type Told = { ledger?: { reduce(path: string, found: Found): Found }; found: Map<string, Found>; edits: Map<string, number> };
 const told = new Map<string, Told>();
 const waiting = new Map<number, { chat: Told; path: string; done: (error?: string) => void }>();
 let checker: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined;
@@ -467,36 +467,43 @@ function startChecker(version: string) {
 	return child;
 }
 
-/** What is newly wrong in the files a conversation edited, the one it just edited included. */
-async function diagnose(asked: { conversation: string; edited: string | null; tool: string; subagent: boolean }) {
+/** Has diagnose.ts look at a file a conversation just edited, and starts it first if need be. */
+async function inspect(chat: Told, path: string, tool: string) {
+	const id = waiting.size + 1;
+	const { promise, resolve } = Promise.withResolvers<string | undefined>();
+	waiting.set(id, { chat, path, done: resolve });
+	chat.edits.set(path, id);
+	chat.found.delete(path);
 	loading ??= load();
 	const omp = await loading;
+	chat.ledger ??= new omp.DiagnosticsLedger() as NonNullable<Told["ledger"]>;
+	checker ??= startChecker(omp.version);
+	checker.stdin.write(`${JSON.stringify({ id, path, tool })}\n`);
+	checker.stdin.flush();
+	const error = await promise;
+	if (error) throw new Error(error);
+}
+
+/** What is newly wrong in the files a conversation edited, the one it just edited included. */
+async function diagnose(asked: { conversation: string; edited: string | null; tool: string; subagent: boolean }) {
 	const { conversation, edited } = asked;
-	let chat = told.get(conversation);
-	if (!edited && !chat) return {};
-	if (!chat) {
-		chat = { ledger: new omp.DiagnosticsLedger(), found: new Map(), edits: new Map() } as Told;
-		told.set(conversation, chat);
-	}
+	const chat = told.get(conversation) ?? { found: new Map(), edits: new Map() };
 	if (edited && !relative(process.cwd(), edited).startsWith("..")) {
-		const id = waiting.size + 1;
-		const { promise, resolve } = Promise.withResolvers<string | undefined>();
-		waiting.set(id, { chat, path: edited, done: resolve });
-		chat.edits.set(edited, id);
-		chat.found.delete(edited);
-		checker ??= startChecker(omp.version);
-		checker.stdin.write(`${JSON.stringify({ id, path: edited, tool: asked.tool, subagent: asked.subagent })}\n`);
-		checker.stdin.flush();
-		// A server that starts takes longer; what it finds goes with a later result.
-		const error = await Promise.race([promise, Bun.sleep(3000)]);
-		if (error) throw new Error(error);
+		told.set(conversation, chat);
+		const inspected = inspect(chat, edited, asked.tool);
+		inspected.catch((error) => console.error(`agy-spotlight: ${error}`));
+		// The first one starts a server, which takes longer: what it finds goes with a later result.
+		await Promise.race([inspected, Bun.sleep(3000)]);
 	}
 	const parts: string[] = [];
 	for (const [path, found] of chat.found) {
-		const { messages, summary } = chat.ledger.reduce(path, found);
+		const { messages, summary } = chat.ledger?.reduce(path, found) ?? found;
 		if (messages.length) parts.push(`LSP Diagnostics for ${path} (${summary}):\n${messages.join("\n")}`);
 	}
 	chat.found.clear();
+	if (parts.length && asked.subagent) {
+		parts.push("Another agent may be halfway through a change that causes these: leave what your own edits did not cause.");
+	}
 	return parts.length ? { text: parts.join("\n\n") } : {};
 }
 

@@ -656,7 +656,8 @@ def serve():
         client = server.accept()[0]
         got = json.loads(client.makefile("rb").read())
         if "edited" in got:
-            wrong = {{"text": "LSP Diagnostics for " + got["edited"]}} if got["edited"] and not got["subagent"] else {{}}
+            who = " by a subagent" if got["subagent"] else ""
+            wrong = {{"text": "LSP Diagnostics for " + got["edited"] + who}} if got["edited"] else {{}}
             client.sendall(json.dumps(wrong).encode())
             client.close()
             continue
@@ -723,11 +724,12 @@ def shortens_long_tool_output():
 
     body = "\n".join(f"line {n} of the output" for n in range(1, 201))
 
-    # An edit is told with what is wrong in the file now, one of a subagent as omp's own setting has it.
+    # An edit is told with what is wrong in the file now, and one of a subagent asks as such.
     edit = {"Path": "/src/a.rs"}
     told, _ = hook("edit_file", edit, "Applied 1 edit.")
     assert told == "Applied 1 edit.\n\nLSP Diagnostics for /src/a.rs", told
-    assert hook("edit_file", edit, "Applied 1 edit.", root="main")[0] is None
+    told, _ = hook("edit_file", edit, "Applied 1 edit.", root="main")
+    assert told.endswith("LSP Diagnostics for /src/a.rs by a subagent"), told
 
     # A file is asked for with its lines and where they start.
     short, got = hook(
