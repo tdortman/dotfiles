@@ -121,34 +121,34 @@ def kill(conversation, role):
     summaries.commit()
 
 
-def shortened(first, words):
-    # Two calls at once, of which the later ends first, and what the hook agy-spotlight leaves for their results.
+def shortened(*calls):
+    # Calls at once, of which the last ends first, and what the hook agy-spotlight leaves for their results.
     notes = generated(SESSION) / "spotlight"
     notes.mkdir(parents=True, exist_ok=True)
     chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40" width="400" height="40"><path fill="var(--error)" d="M0 0h400v40h-400z"/></svg>'
     bodies = []
-    for number, saved, summary in (
-        (first, "~2.2K", words + " self"),
-        (first + 1, "~1.1K", words + " other"),
-    ):
+    for number, saved, name, args in calls:
         note = {
             "saved": saved,
             "description": f"```svg\n{chart}\n```\n\nkept 28 of 164 lines",
         }
         (notes / f"2-call_{number}.json").write_text(json.dumps(note))
-        args = {"CommandLine": "rg self", "toolSummary": summary}
         bodies.append(
             {
                 "toolCallId": f"call_{number}",
-                "name": "run_command",
-                "title": "Run run_command",
-                "kind": "execute",
+                "name": name,
+                "title": "Run " + name,
+                "kind": "read" if name == "read_file" else "execute",
                 "rawInput": args,
             }
         )
         update({"sessionUpdate": "tool_call", "status": "in_progress", **bodies[-1]})
     for body in reversed(bodies):
         update({"sessionUpdate": "tool_call_update", "status": "completed", **body})
+
+
+def searches(summary):
+    return "run_command", {"CommandLine": "rg self", "toolSummary": summary}
 
 
 def failed():
@@ -163,11 +163,15 @@ def failed():
     call(40, "run_command", {"CommandLine": "make", "toolSummary": "Build it"})
 
 
+build = {}  # the command that the worker leaves in the background
+
+
 def said(kind, words):
     update({"sessionUpdate": kind, "content": {"type": "text", "text": words}})
 
 
 def orchestrate():
+    global build
     # An Orchestrator plans, hands the plan to its worker in the same chat, and takes its report.
     logs = generated(SESSION) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -201,7 +205,17 @@ def orchestrate():
     steps = {"Port it": "done", "Test it": "in_progress", "Ship it": "pending"}
     listed = [{"title": title, "status": status} for title, status in steps.items()]
     call(15, "update_steps", {"steps": listed})
-    shortened(20, "Seek")
+    shortened(
+        (20, "~2.2K", *searches("Seek self")), (21, "~1.1K", *searches("Seek other"))
+    )
+    build = {
+        "toolCallId": "call_16",
+        "name": "run_command",
+        "kind": "execute",
+        "title": "Run run_command",
+        "rawInput": {"CommandLine": "make", "toolSummary": "Build in background"},
+    }
+    update({"sessionUpdate": "tool_call", "status": "in_progress", **build})
     call(13, "enter_plan_mode", {"reason": "Moved. **All tests pass.**"})
     runs("gemini-pro-orchestrator-neon")
     call(14, "run_command", {"CommandLine": "git diff", "toolSummary": "Review it"})
@@ -210,7 +224,14 @@ def orchestrate():
 
 def turn():
     orchestrate()
-    shortened(30, "Find")
+    said("agent_thought_chunk", "Looking for it")
+    shortened(
+        (30, "~2.2K", *searches("Find self")), (31, "~1.1K", *searches("Find other"))
+    )
+    shortened(
+        (32, "~500", "read_file", {"Path": "/a.txt"}),
+        (33, "~400", "read_file", {"Path": "/b.txt"}),
+    )
     failed()
     update(
         {
@@ -240,7 +261,15 @@ def turn():
         "Reporter",
         report,
         "CASCADE_RUN_STATUS_IDLE",
-        [response("gemini-4-carbon-low", content="report ready")],
+        [
+            response(
+                "gemini-4-carbon-low",
+                content="report ready",
+                input_tokens=1200,
+                cache_read_tokens=90000,
+                output_tokens=300,
+            )
+        ],
     )
     command = {"name": "run_command", "args": {"CommandLine": "sleep 600"}}
     subagent(
@@ -255,13 +284,16 @@ def turn():
     time.sleep(1)
     call(4, "manage_subagents", {"Action": "kill", "ConversationIds": [SLEEPER]})
     kill(SLEEPER, "Sleeper")
-    for said in ("Killed the Sleeper.\n\nIt was `" + SLEEPER[:4], SLEEPER[4:8] + "`."):
+    for words in ("Killed the Sleeper.\n\nIt was `" + SLEEPER[:4], SLEEPER[4:8] + "`."):
         update(
             {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": said},
+                "content": {"type": "text", "text": words},
             }
         )
+    # Only now does the command end that the worker left in the background.
+    time.sleep(3)
+    update({"sessionUpdate": "tool_call_update", "status": "completed", **build})
 
 
 HOME.mkdir(parents=True, exist_ok=True)

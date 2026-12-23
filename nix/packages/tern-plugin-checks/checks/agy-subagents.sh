@@ -37,9 +37,15 @@ export HOME=$work/home
 start
 load_plugins
 ctl ready >/dev/null
+ctl size 1280 1100 >/dev/null
 ctl run "\"$tern acp agy-shim --prompt go\"" >/dev/null
 
 wait_for "the turn did not end" "main" said "Killed the Sleeper."
+
+# worker STATE: the card of the worker above the composer says so.
+worker() { ctl tree .sf-tray | jq --exit-status --arg text "Worker$1" 'any(.nodes[]; .text | contains($text))' >/dev/null; }
+wait_for "the worker is not at work while a command it left in the background runs" ".sf-tray" worker "running"
+wait_for "the worker is not done once its last command ended" ".sf-tray" worker "done"
 
 # The worker has its model, its report and its own steps; the chat keeps those of the planner.
 wait_for "the worker does not show its model and level" "main" said "Gemini Nova (XHigh)"
@@ -87,9 +93,11 @@ if starred "Review it" >/dev/null; then
   fail "a call Spotlight saved nothing on has a star"
 fi
 [[ $(shown ".sf-work-head > .sf-work-spot") == 1 ]] || fail "not just the header of the two calls has a star"
-saved=$(jq --compact-output '[(.calls | map_values(.[0])), .runs]' "$HOME"/.cache/agy-stars/*.json)
-[[ $saved == '[{"call_21":1100,"call_20":2200,"call_31":1100,"call_30":2200},{"call_20":3300,"call_30":3300}]' ]] ||
-  fail "the savings are not those of the calls: $saved"
+saved=$(jq --compact-output '[.calls[][0]], [.runs[]]' "$HOME"/.cache/agy-stars/*.json | tr '\n' ' ')
+[[ $saved == '[1100,2200,1100,2200,900] [3300,4200] ' ]] || fail "the savings are not those of the calls: $saved"
+# As in omp, the line of the worker says what it is for, and a subagent that is done what it took.
+ctl tree .sf-work-row | jq --exit-status 'any(.nodes[]; .text | contains("Port the parser"))' >/dev/null ||
+  fail "the line of the worker does not say what its plan is about"
 breakdown "Find self"
 said "spotlight: failed, results stay whole" || fail "the chat does not say that Spotlight failed"
 
@@ -121,9 +129,18 @@ click 5c1eeb3d
 wait_for "a click on the id of the Sleeper in the reply does not open what the Sleeper did" "main" said "sleep 600"
 
 # The transcript of the worker folds its calls as the chat does.
-read -r left top < <(ctl tree | jq --raw-output 'first(.. | objects | select(.class? // "" | contains("sf-tray")) | ..
-  | objects | select(.text? == "Worker") | .rect) | "\(.[0] + 5) \(.[1] + 5)"')
-ctl click "$left" "$top" >/dev/null
+# tray NAME: a click on the chat or subagent of that name above the composer.
+tray() {
+  local left top
+  read -r left top < <(ctl tree | jq --raw-output --arg name "$1" 'first(.. | objects
+    | select(.class? // "" | contains("sf-tray")) | .. | objects | select(.text? == $name) | .rect) | "\(.[0] + 5) \(.[1] + 5)"')
+  ctl click "$left" "$top" >/dev/null
+}
+tray "Main"
+wait_for "the chat does not come back" "main" said "Reporter"
+click "Reporter"
+wait_for "the opened subagent does not show the tokens it took" "main" said "2K"
+tray "Worker"
 wait_for "the folded lines of the worker do not have stars" ".sf-work-row > .sf-work-spot" starred "Seek self" >/dev/null
 starred "Seek other" >/dev/null || fail "only one of two calls at once of the worker has a star"
 said "Todo" || fail "the steps of the worker are not a checklist"
@@ -131,3 +148,22 @@ if said "update_steps" || said "Skill"; then
   fail "the worker has a call in its raw form"
 fi
 breakdown "Seek self"
+
+# Once finished work folds to its header, its steps leave the page, and the header keeps its star.
+ctl prefs agents >/dev/null
+ctl wait 500 >/dev/null
+read -r top height < <(ctl tree .pf-row | jq --raw-output \
+  'first(.. | objects | select((.text? // "" | startswith("Fold finished work")) and .rect?) | .rect) | "\(.[1] | round) \(.[3] | round)"')
+read -r left top _ < <(boxes .pf-sw | awk -v top="$top" -v height="$height" '$2 >= top && $2 < top + height')
+ctl click $((left + 5)) $((top + 5)) >/dev/null
+ctl prefs close >/dev/null
+# sums HEADERS: the headers in view are that many, and one of them has a star.
+sums() { [[ $(shown .sf-work-head) == "$1" && $(shown ".sf-work-head > .sf-work-spot") == 1 ]]; }
+folded() { ! starred "Seek self" >/dev/null; }
+wait_for "finished work does not fold" ".sf-work-row" folded
+wait_for "the header of the folded work of the worker does not have the star of its run" ".sf-work-head" sums 1
+tray "Main"
+wait_for "of the three runs of the chat, not just that of the calls has a star" ".sf-work-head" sums 3
+# The page takes the steps away once it has settled.
+ctl wait 1500 >/dev/null
+sums 3 || fail "the header of folded work loses the star of its run"

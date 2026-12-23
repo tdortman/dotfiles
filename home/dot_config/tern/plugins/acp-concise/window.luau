@@ -172,6 +172,15 @@ tern.css("spotlight", [[
     }
   }
 
+  /* What tern-agy-acp puts before each run, for its header to be found by. */
+  [data-id*="-run-"][data-id$="/compaction"] {
+    display: none;
+  }
+
+  > [data-role^="omp.assistant"] + [data-id*="-run-"][data-id$="/compaction"] + .sf-work-head {
+    margin-top: calc(0px - var(--sf-work-gap));
+  }
+
   /* The preview of a subagent has its calls as cards. */
   .sf-tool:not(.sf-work) > .sf-tool-head::after {
     content: var(--spot-text);
@@ -207,7 +216,7 @@ local function shows(place: string): string
 	return `{place} > .sf-work-spot, {place} > .sf-work-spot > .sf-work-spot-icon \{ display: flex !important; }\n`
 end
 
--- A folded call follows its line and that the header, among what else the chat has.
+-- A folded call follows its line, among what else the chat has.
 local function star_call(id: string, saved: number, note: string): string
 	local call = `[data-id$="{id}"]`
 	local line = `.sf-work-line:not(.sf-work-more):has(~ {call}):not(:has(~ :is(.sf-work-line, .sf-work-head) ~ {call})) > .sf-work-row`
@@ -220,13 +229,16 @@ local function star_call(id: string, saved: number, note: string): string
 end
 
 local function star_run(id: string, saved: number): string
-	local call = `[data-id$="{id}"]`
-	local head = `.sf-work-head:has(~ {call}):not(:has(~ .sf-work-head ~ {call}))`
+	local block = `[data-id$="{id}"]`
+	-- The hidden block before the header of a run, or in a subagent the first call after it.
+	local head = if string.sub(id, -11) == "/compaction"
+		then `{block} + .sf-work-head`
+		else `.sf-work-head:has(~ {block}):not(:has(~ .sf-work-head ~ {block}))`
 	return `{head} \{ {words(saved)} }\n{shows(head)}`
 end
 
 local seen = "" -- the names of the files that were read
-local starred = {} -- the calls that have their star
+local starred = {} -- the calls that have their star, and what it says
 local sheets = 0
 
 -- Whether more is to be done at once.
@@ -246,13 +258,13 @@ local function show_stars(): boolean
 			end
 			local told = tern.json.decode(text)
 			for id, call in told.calls do
-				if not starred[id] then
+				if starred[id] ~= call[1] then
 					-- A chat that is opened again has hundreds, more than Tern gives a plugin time for in one go.
 					if #calls == 20 then
 						break
 					end
 					local kept, note = pcall(tern.fs.read, call[2])
-					starred[id] = true
+					starred[id] = call[1]
 					table.insert(calls, star_call(id, call[1], if kept then tern.json.decode(note).description else ""))
 				end
 			end
