@@ -124,7 +124,11 @@ listed() {
 }
 wait_for "the call that listed the subagents does not list the running Sleeper" "td" listed
 
-# The reply names the Sleeper by the first eight digits of its id.
+# The reply names the Sleeper by the first eight digits of its id. The list above opened
+# without a scroll, which can leave the reply under the cards of the subagents.
+ctl move 640 300 >/dev/null
+ctl wheel 0 5000 >/dev/null
+ctl wait 500 >/dev/null
 click 5c1eeb3d
 wait_for "a click on the id of the Sleeper in the reply does not open what the Sleeper did" "main" said "sleep 600"
 

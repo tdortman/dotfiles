@@ -5,12 +5,9 @@
   autoPatchelfHook,
   bubblewrap,
   desktop-file-utils,
-  gitMinimal,
   glib,
   glib-networking,
   gsettings-desktop-schemas,
-  imagemagick,
-  jq,
   kdotool,
   libGL,
   libnotify,
@@ -18,14 +15,11 @@
   libxkbcommon,
   linux-pam,
   makeWrapper,
-  mesa,
   openssh,
   openssl,
-  patchelf,
   perf,
   perl,
   pipewire,
-  python3,
   vulkan-loader,
   wayland,
   webkitgtk_4_1,
@@ -33,34 +27,19 @@
   zenity,
 }:
 
-let
-  # What each patch adds, as a check that Tern passes with the patch and fails
-  # without it.
-  checks = {
-    delete-key = ./delete-key/check.sh;
-    files-watch = ./files-watch/check.sh;
-    inline-code = ./inline-code/check.sh;
-    marker-refresh = ./marker-refresh/check.sh;
-  };
-in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "1.0.2";
+  version = "1.0.3";
 
   src = fetchurl {
     url = "https://github.com/stencil-hq/tern/releases/download/v${finalAttrs.version}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
-    hash = "sha256-NGXfcuDQF6ykElnilY/edklBXGs4fJDXm1Hfv5K0Bbo=";
+    hash = "sha256-dzBIZretuffQHTKmGrN5k0pw3ziRYZDDbu/PblOnBJ0=";
   };
 
   nativeBuildInputs = [
-    (python3.withPackages (ps: [
-      ps.capstone
-      ps.typer
-    ]))
     autoPatchelfHook
     desktop-file-utils
     makeWrapper
-    patchelf
     perl
   ];
 
@@ -114,75 +93,6 @@ stdenv.mkDerivation (finalAttrs: {
       die "found $n login PATH literals, want 1\n" unless $n == 1;
     ' $out/lib/tern/tern
 
-    # The sandbox has no GPU, so the headless Tern draws with Mesa on the CPU.
-    export LIBGL_ALWAYS_SOFTWARE=1 \
-      __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
-
-    # A patch is obsolete once Tern passes its check before the patch is applied:
-    # the release does by itself what the patch adds. Fail then, naming the patch
-    # to remove.
-    mkdir -p $TMPDIR/unpatched-home
-    ${lib.concatStrings (
-      lib.mapAttrsToList (name: check: ''
-        if HOME=$TMPDIR/unpatched-home bash ${check} $out/bin/tern >/dev/null 2>&1; then
-          echo "tern-${name}: Tern $version passes ${name}/check.sh unpatched, so the patch is obsolete. Remove it" >&2
-          exit 1
-        fi
-      '') checks
-    )}
-
-    # Delete in the Files pane moves the selection to the Trash as Ctrl+Backspace
-    # does; Tern leaves the key to the rest of the window. patch.py points Delete's
-    # cases, where Tern decides whether the pane takes a key and in the pane's key
-    # handler, at the answer yes and at the call that trashes. It finds them by what
-    # the code does and fails the build when a release changes that; the install
-    # check presses Delete.
-    python3 ${./delete-key/patch.py} $out/lib/tern/tern
-
-    # Place the Markdown view's Git change markers again when it scrolls; Tern
-    # places them for the paragraphs in view and leaves those scrolled into
-    # view without any. locate.py finds the code the hook replaces by what it
-    # does and fails the build when a release changes that; the install check
-    # unfolds a section above changed paragraphs, which moves them after the
-    # markers were placed.
-    python3 ${./marker-refresh/locate.py} $out/lib/tern/tern --output marker_layout.hpp
-    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
-      -o $out/lib/tern/libtern-marker-refresh.so ${./marker-refresh/marker_refresh.cpp}
-
-    # Draw `code` spans in Git commit messages as inline code chips. locate.py
-    # derives the hook's addresses from this executable and fails the build when
-    # a release changes the code they come from; the install check looks for the
-    # chips in a commit's message.
-    python3 ${./inline-code/locate.py} $out/lib/tern/tern --output layout.hpp
-    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
-      -o $out/lib/tern/libtern-inline-code.so ${./inline-code/inline_code.cpp}
-
-    # Read Git status for the Files pane again when something changes in a folder
-    # the tree has not opened, and after a commit: Tern only hears of changes to
-    # the entries of the folders it lists. The library stands in front of libc's
-    # inotify_add_watch, read and close and takes no addresses from this
-    # executable; the install check fails the build when a release changes what
-    # it relies on.
-    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra \
-      -o $out/lib/tern/libtern-files-watch.so ${./files-watch/files_watch.cpp}
-
-    # Trash files on the home folder's mount into the home Trash, Btrfs subvolumes
-    # included: Tern compares devices and gives each subvolume a .Trash-1000 of its
-    # own. The library replaces that comparison, which locate.py finds by what it
-    # does and fails the build when a release changes, and copies an entry into or
-    # out of the home Trash when renaming it fails across subvolumes.
-    python3 ${./home-trash/locate.py} $out/lib/tern/tern --output home_trash_layout.hpp
-    $CXX -std=c++23 -O2 -shared -fPIC -fvisibility=hidden -Wall -Wextra -I. \
-      -o $out/lib/tern/libtern-home-trash.so ${./home-trash/home_trash.cpp}
-
-    patchelf \
-      --add-needed libtern-files-watch.so \
-      --add-needed libtern-home-trash.so \
-      --add-needed libtern-inline-code.so \
-      --add-needed libtern-marker-refresh.so \
-      --add-rpath $out/lib/tern \
-      $out/lib/tern/tern
-
     HOME=$TMPDIR/home $out/lib/tern/tern register
     mkdir -p $out/share
     cp -r $TMPDIR/home/.local/share/{applications,icons} $out/share/
@@ -215,23 +125,6 @@ stdenv.mkDerivation (finalAttrs: {
       --add-category=System \
       --add-category=TerminalEmulator \
       $out/share/applications/so.stencil.tern.desktop
-  '';
-
-  doInstallCheck = true;
-
-  nativeInstallCheckInputs = [
-    gitMinimal
-    imagemagick
-    jq
-  ];
-
-  installCheckPhase = ''
-    runHook preInstallCheck
-
-    export HOME=$TMPDIR/home
-    ${lib.concatStrings (lib.mapAttrsToList (_: check: "bash ${check} $out/bin/tern\n") checks)}
-
-    runHook postInstallCheck
   '';
 
   runtimeDependencies = [
