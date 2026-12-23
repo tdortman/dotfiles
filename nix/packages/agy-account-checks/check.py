@@ -7,6 +7,7 @@ AGY_ACCOUNT is the command that runs agy-account, and `$HOOK` the script agy-spo
 
 import base64
 import datetime
+import fcntl
 import hashlib
 import http.server
 import json
@@ -78,9 +79,11 @@ class Home:
     def lapse(self, account):
         """Lets the cooldown of an account end."""
         path = self.path / ".local/share/agy-accounts/state.json"
-        state = json.loads(path.read_text())
-        del state["exhausted"][account]
-        path.write_text(json.dumps(state))
+        with path.with_name("lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(path.read_text())
+            del state["exhausted"][account]
+            path.write_text(json.dumps(state))
 
 
 BEFORE = 'Prior conversation (context only):\nUser: "one"\nAssistant: "done"\nEnd of prior conversation.\n'
@@ -326,10 +329,10 @@ def skips_an_account_that_cannot_resume():
     assert client.said_until("answers").endswith(f"{B} answers turn 2 on default\n")
     assert client.receive()["id"] == turn
 
-    # The first account's quota is back: the session returns to it.
-    home.script()
+    # The first account's quota is back: the session returns to it once this one runs out.
+    home.script(exhausted=[B])
     home.lapse(A)
-    assert client.prompt("four")[1] == f"{A} answers turn 3 on default\n"
+    assert client.prompt("four")[1].endswith(f"{A} answers turn 3 on default\n")
     client.close()
 
 
@@ -383,6 +386,27 @@ def leaves_agy_alone_without_accounts():
     client = Client(home)
     assert client.prompt("one")[1] == "keyring answers turn 1 on default\n"
     client.close()
+
+
+def stays_on_an_account_until_it_runs_out():
+    home = Home()
+    home.login(A, B)
+    client = Client(home)
+    home.script(exhausted=[A])
+    assert client.prompt("one")[1].endswith(f"{B} answers turn 1 on default\n")
+    # The first account has quota again, but would read all of the chat anew.
+    home.script()
+    assert home.cli("reset").returncode == 0
+    assert client.prompt("two")[1] == f"{B} answers turn 2 on default\n"
+    client.close()
+    assert home.listed() == [f"  {A}", f"▶ {B}"], home.listed()
+    # So it is in a chat opened later, unless the user sets the order.
+    for order, used in ((None, B), ((A, B), A)):
+        if order:
+            assert home.cli("order", *order).returncode == 0
+        client = Client(home)
+        assert client.prompt("one")[1] == f"{used} answers turn 1 on default\n"
+        client.close()
 
 
 def orders_and_removes_accounts():
@@ -446,10 +470,11 @@ def keeps_quota_groups_apart():
     home.script(exhausted=[f"{A} claude-x"])
     assert client.prompt("one")[1].endswith(f"{B} answers turn 1 on claude-x\n")
     listed = home.listed()
-    assert listed[0].startswith(f"▶ {A}  out of quota: Claude/GPT until"), listed
+    assert listed[0].startswith(f"  {A}  out of quota: Claude/GPT until"), listed
     # The first account still serves Gemini models.
     client.call("session/set_model", {**model, "modelId": "gemini-x"})
-    assert client.prompt("two")[1] == f"{A} answers turn 2 on gemini-x\n"
+    home.script(exhausted=[f"{A} claude-x", f"{B} gemini-x"])
+    assert client.prompt("two")[1].endswith(f"{A} answers turn 2 on gemini-x\n")
     client.close()
 
     # Signing in again drops what was known of an account's quota.
@@ -1077,6 +1102,7 @@ for check in (
     goes_on_after_a_dot,
     returns_to_an_account_whose_cooldown_ended_during_the_turn,
     leaves_agy_alone_without_accounts,
+    stays_on_an_account_until_it_runs_out,
     orders_and_removes_accounts,
     switches_once_the_other_turns_end,
     keeps_quota_groups_apart,

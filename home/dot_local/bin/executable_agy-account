@@ -12,8 +12,8 @@
 `agy` holds one Google login. While `SSH_TTY` is set it keeps that login in a token file under
 `~/.gemini` instead of the system keyring, so the login of an `agy` process is whichever account's
 token is in that file when the process starts. `login` signs an account in and stores its token;
-`run` starts `agy acp` on the first stored account that has quota left and stands between it and the
-ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
+`run` starts `agy acp` on the account used last, or once that has no quota left on the first stored one that
+has, and stands between it and the ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
 error names, and goes on in an `agy acp` started on the next account, with the client's sessions
 resumed in it, once no other turn runs on the old one. `agy` stops all subagents when it ends, and leaves it
 to the model to wake them, so `run` opens those that were at work itself and has each go on. A turn that no
@@ -206,12 +206,17 @@ def clock(until: float) -> str:
     return time.strftime(f"{day} %H:%M", time.localtime(until))
 
 
-def pick(state: dict, exclude=(), group: str = GEMINI) -> str | None:
-    """The first account with quota left, else the one whose quota comes back first."""
+def pick(
+    state: dict, exclude=(), group: str = GEMINI, stay: str | None = None
+) -> str | None:
+    """The account to `stay` on if it has quota left, else the first that has, else the one whose quota comes back
+    first. Another account has none of a chat in its cache, and reads all of it again at full price."""
     now, marks = time.time(), state["exhausted"]
     rest = [email for email in state["order"] if email not in exclude]
     if not rest:
         return None
+    if stay and stay in rest and marks.get(mark_key(stay, group), 0) <= now:
+        return stay
     return min(rest, key=lambda email: max(marks.get(mark_key(email, group), 0), now))
 
 
@@ -868,7 +873,7 @@ class Proxy:
             # A turn can run for hours: an account it gave up on is asked again once its cooldown is over.
             now, marks = time.time(), state["exhausted"]
             out = {e for e in turn["tried"] if marks.get(mark_key(e, group), 0) > now}
-            want = pick(state, out, group)
+            want = pick(state, out, group, self.bound)
             if want is not None and turn["resting"]:
                 turn["resting"], turn["notes"] = False, ["Quota is back"]
             cut = any(cut["session"] == session for cut in self.cut.values())
@@ -1291,7 +1296,7 @@ def fail(message: str) -> typer.Exit:
 def login() -> None:
     """Sign a Google account in and store it after the accounts already stored."""
     with locked():
-        keep(load())
+        used = keep(load())
     code = subprocess.call(["agy", "acp", "--login"], env={**os.environ, **FILE_AUTH})
     if code:
         raise typer.Exit(code)
@@ -1306,6 +1311,7 @@ def login() -> None:
         # Signing an account in again is how its new plan is picked up.
         restore(state, email)
         save(state)
+        activate(state, pick(state, stay=used) or email)
     typer.echo(f"agy-account: stored {email}")
 
 
@@ -1564,7 +1570,11 @@ def headlines(accounts: list[dict]) -> list[dict]:
 def print_dialog(current: str = "") -> None:
     """What the plugin agy-usage asks for to refresh its dialog."""
     state, quotas = survey()
-    print(json.dumps(dialog(state, quotas, current or pick(state) or "")))
+    print(
+        json.dumps(
+            dialog(state, quotas, current or pick(state, stay=account(ACTIVE)) or "")
+        )
+    )
 
 
 @app.command("list")
@@ -1572,7 +1582,7 @@ def list_accounts() -> None:
     """List the stored accounts in the order they are used, with the quota each has left, and update their
     cooldowns. ▶ marks the one the next Gemini prompt goes to."""
     state, quotas = survey()
-    now, chosen = time.time(), pick(state)
+    now, chosen = time.time(), pick(state, stay=account(ACTIVE))
     console = Console()
     longest = max(map(len, quotas), default=0)
     for number, (email, (limits, _)) in enumerate(quotas.items()):
@@ -1628,13 +1638,14 @@ def order(
         list[str], typer.Argument(help="Every stored account, first to use first.")
     ],
 ) -> None:
-    """Set the order the accounts are used in."""
+    """Set the order the accounts are used in. Open chats stay on theirs until it runs out, new ones start on the first."""
     with locked():
         state = load()
         if sorted(emails) != sorted(state["order"]):
             raise fail("name every stored account once: " + " ".join(state["order"]))
         state["order"] = emails
         save(state)
+        activate(state, pick(state) or emails[0])
 
 
 @app.command()
@@ -1760,7 +1771,7 @@ def run(
 ) -> None:
     """Run `agy acp` on a stored account and move its sessions to the next account when one runs out of quota."""
     with locked():
-        email = pick(load(), group=quota_group(MODEL))
+        email = pick(load(), group=quota_group(MODEL), stay=account(ACTIVE))
     if email is None:
         # No stored account: agy keeps the login it has in the keyring.
         # shortcut: AGY_ACP_MODEL is not applied here; proxy this case too if it is ever used.
