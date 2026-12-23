@@ -1,0 +1,6 @@
+---
+trigger: always_on
+description: "Ponytail full mode: smallest complete change."
+---
+
+{{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/ponytail.md") "" -}}

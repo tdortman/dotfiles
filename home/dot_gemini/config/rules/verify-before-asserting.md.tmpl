@@ -1,0 +1,6 @@
+---
+trigger: always_on
+description: "Check every checkable fact with a tool before answering."
+---
+
+{{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/verify-before-asserting.md") "" -}}
