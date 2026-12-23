@@ -74,7 +74,8 @@
     "custom_commands": "python=ty server"
   },
   "git": {
-    "fast_forward_default": true
+    "fast_forward_default": true,
+    "path_tree": true
   },
   "agents": {
     "auto_acp": true,
