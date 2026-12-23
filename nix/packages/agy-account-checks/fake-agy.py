@@ -9,12 +9,14 @@ refused. A prompt is answered with one line naming the account, the turn and the
 `$HOME/fake-agy.json` scripts the accounts: those under `exhausted` end a turn on agy's quota
 warning (`account model` runs out for that model only), and those under `signed_out` refuse to open
 or resume a session. The account under `outlasts` works on a prompt until every account's cooldown
-is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled.
+is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled. One that
+starts with `hook ` is the payload of a PostToolUse hook, and answered with what `$HOOK` says to it.
 """
 
 import datetime
 import json
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -121,8 +123,17 @@ def serve():
                 held[session] = request
                 continue
             model = models.get(session, "default")
+            said = params["prompt"][0]["text"]
             if account in exhausted or f"{account} {model}" in exhausted:
                 text = "Working on it.\n\u26a0\ufe0f Individual quota reached. Resets in 3h 2m.\n"
+            elif said.startswith("hook "):
+                text = subprocess.run(
+                    [sys.executable, os.environ["HOOK"]],
+                    input=said.removeprefix("hook "),
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                ).stdout
             else:
                 turns[session] += 1
                 text = f"{account} answers turn {turns[session]} on {model}\n"

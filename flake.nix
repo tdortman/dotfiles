@@ -78,6 +78,7 @@
             "*.py"
             "*.pyi"
             "home/dot_local/bin/executable_agy-account"
+            "home/dot_local/bin/executable_agy-spotlight"
             "home/dot_local/bin/executable_xdg-open-impl"
             "home/dot_local/bin/hip"
           ];

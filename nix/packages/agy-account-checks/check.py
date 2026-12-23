@@ -2,7 +2,7 @@
 
 Usage: check.py AGY_ACCOUNT...
 
-AGY_ACCOUNT is the command that runs agy-account. Each check gets a home of its own.
+AGY_ACCOUNT is the command that runs agy-account, and `$HOOK` the script agy-spotlight. Each check gets a home of its own.
 """
 
 import base64
@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -566,6 +567,126 @@ def refreshes_quota_and_leaves_an_empty_account():
         assert client.extensions.get()[0] == "quota/status_update"
     client.close()
 
+
+def shortens_long_tool_output():
+    home = Home()
+    home.login(A)
+    # Stands in for `omp spot`, a paid service: it ranks the lines that say `needle` first.
+    script = (
+        f"#!{sys.executable}\nimport json, sys\n"
+        "print(json.dumps({'scores': [float('needle' in l) for l in sys.stdin.read().split(chr(10))]}))\n"
+    )
+    for name in ("omp", "unsafe-omp"):
+        (home.path / "bin" / name).write_text(script)
+        (home.path / "bin" / name).chmod(0o755)
+    client = Client(home)
+    artifacts = home.path / "brain"
+
+    def hook(name, args, result, step=1):
+        payload = {
+            "toolCall": {"id": f"call_{step}", "name": name, "args": args},
+            "stepIdx": step,
+            "result": result,
+            "error": "",
+            "lastUserInput": "find it",
+            "artifactDirectoryPath": str(artifacts),
+        }
+        answer = json.loads(client.prompt("hook " + json.dumps(payload))[1])
+        return answer.get("overwriteResult")
+
+    body = [f"line {n} of the file with some text" for n in range(1, 1001)]
+    body[499] = "the needle"
+    whole = "Showing lines 1-1000 of 1000\n" + "\n".join(body)
+    file = {"Path": "/src/a.rs"}
+    short = hook("read_file", file, whole)
+    assert short.startswith("Showing lines 1-1000 of 1000\nline 1 of"), short[:200]
+    assert "line 495 of" in short and "\nthe needle\n" in short, short
+    assert " hidden]" in short and 13000 < len(short) < 16000, len(short)
+    # Asked for again, the file comes whole; after that it is cut as before.
+    assert hook("read_file", file, whole) is None
+    assert hook("read_file", file, whole) == short
+    # Hidden lines go by their numbers in the file.
+    lines, at = short.splitlines()[1:-1], 1
+    for line in lines:
+        if hidden := re.fullmatch(r"… \[lines (\d+)-(\d+) hidden\]", line):
+            assert int(hidden[1]) == at, (at, line)
+            at = int(hidden[2]) + 1
+        else:
+            assert line == body[at - 1], (at, line)
+            at += 1
+    assert at == 1001, at
+    # A long range is cut too, further than a file. A narrow one that asks for what it hid is not, nor is the same
+    # range again.
+    part = {**file, "StartLine": 301, "EndLine": 700}
+    ranged = "Showing lines 301-700 of 1000\n" + "\n".join(body[300:700])
+    short = hook("read_file", {**part, "Path": "/src/b.rs"}, ranged, step=3)
+    assert "\nthe needle\n" in short and 6000 < len(short) < 8500, len(short)
+    hidden = re.search(r"… \[lines (\d+)-(\d+) hidden\]", short)
+    assert hidden and int(hidden[1]) > 301, short
+    first = int(hidden[1])
+    narrow = "\n".join(
+        line + " and more of it" * 3 for line in body[first - 1 : first + 119]
+    )
+    narrow = f"Showing lines {first}-{first + 119} of 1000\n{narrow}"
+    asked = {"Path": "/src/b.rs", "StartLine": first, "EndLine": first + 119}
+    assert len(narrow) > 8500 and hook("read_file", asked, narrow, step=4) is None
+    assert hook("read_file", {**asked, "Path": "/src/c.rs"}, narrow, step=5)
+    assert hook("read_file", {**part, "Path": "/src/b.rs"}, ranged, step=6) is None
+    # Instructions are never cut.
+    assert hook("read_file", {"Path": "/x/AGENTS.md"}, whole) is None
+
+    # Output is kept in full where the note points, or was put there by agy.
+    short = hook("run_command", {"CommandLine": "build"}, "\r\n".join(body), step=7)
+    copy = artifacts / ".system_generated/steps/7/spotlight.txt"
+    assert "the needle" in short and str(copy) in short and len(short) < 4000, short
+    assert copy.read_text().splitlines()[499] == "the needle"
+    # What it saved is left for tern-agy-acp, under the call's id.
+    (told,) = (artifacts / ".system_generated/spotlight").glob("7-*.json")
+    told = json.loads(told.read_text())
+    assert told["title"].endswith(f"spotlight: saved {told['saved']} toks"), told
+    kept = re.search(r"kept (\d+) of 1000 lines · \d+ by score", told["description"])
+    assert kept and f"the {kept[1]} most relevant of 1000" in short, (
+        told,
+        short[-300:],
+    )
+    # A line that the call names shows even where the ranking has it last, and a search is cut further.
+    asked = {"CommandLine": "cd /src && rg text", "toolSummary": "Find lantern"}
+    short = hook("run_command", asked, "\n".join([*body[:700], "a lantern", *body]))
+    assert "\na lantern\n" in short and len(short) < 2700, short
+    # Another agent's report stays whole where other output is cut.
+    report = "\n".join(body[:200])
+    assert hook("run_command", {"CommandLine": "omp -p hi"}, report) is None
+    assert hook("run_command", {"CommandLine": "make"}, report)
+    full = home.path / "output.txt"
+    full.write_text("\n".join(body))
+    preview = (
+        "The tool's output was truncated due to being too long. You can find the full output in a file at "
+        f"file://{full}.\n\nHere is a preview with the middle of the output truncated:\n"
+    ) + "\n".join(body[:250])
+    short = hook("run_command", {"CommandLine": "build"}, preview)
+    assert "the needle" in short and str(full) in short, short
+    assert hook("run_command", {"CommandLine": "ls"}, "a\nb") is None
+
+    # Without a ranking the model gets the output as it was.
+    for name in ("omp", "unsafe-omp"):
+        (home.path / "bin" / name).write_text("#!/bin/sh\nexit 1\n")
+    long = json.dumps(
+        {
+            "toolCall": {
+                "id": "call_9",
+                "name": "run_command",
+                "args": {"CommandLine": "build"},
+            },
+            "stepIdx": 9,
+            "result": "\n".join(body),
+            "artifactDirectoryPath": str(artifacts),
+        }
+    )
+    assert client.prompt("hook " + long)[1] == ""
+    client.close()
+    assert not list(home.path.glob(".gemini/antigravity-cli/*.sock"))
+
+
 def opens_a_usage_dialog_in_tern():
     home = Home()
     home.login(A, B)
@@ -617,6 +738,7 @@ for check in (
     tells_tern_about_the_account_and_quota,
     refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
+    shortens_long_tool_output,
     opens_new_sessions_on_the_chosen_model,
     signs_in_to_an_mcp_server_again,
 ):

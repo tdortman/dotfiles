@@ -20,6 +20,8 @@ it is read again every few minutes, and an account found empty is left between t
 for a prompt to fail on it. Gemini models and Claude
 and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
 settings, rules, MCP servers and conversations.
+`run` also ranks tool output with Stencil Spotlight for the hook `agy-spotlight`, which cannot do so
+from inside agy's sandbox.
 An MCP server that signs in with OAuth has one login for all of them, kept beside that token
 file; `mcp` signs in to it again when that login ran out.
 
@@ -39,6 +41,7 @@ import os
 import re
 import secrets
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -241,6 +244,32 @@ def encode(message: dict) -> bytes:
     return json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
 
 
+class Ranking(socketserver.StreamRequestHandler):
+    """Answers the hook `agy-spotlight` with what `omp spot` makes of the lines it sends."""
+
+    timeout = 15
+
+    def handle(self) -> None:
+        # The sandboxed agent can reach this socket too, so nothing it sends names a file or an option.
+        asked = json.loads(self.rfile.read(8 << 20))
+        omp = shutil.which("unsafe-omp") or "omp"
+        done = subprocess.run(
+            [
+                *(omp, "spot", "--json"),
+                f"--name={asked['name']}",
+                f"--query={asked['query']}",
+            ],
+            input=asked["text"].encode(),
+            capture_output=True,
+            timeout=12,
+            check=False,
+        )
+        if done.returncode:
+            said = done.stderr.decode(errors="replace").strip()
+            print(f"agy-account: Spotlight failed: {said}", file=sys.stderr)
+        self.wfile.write(done.stdout)
+
+
 class Proxy:
     def __init__(self, command: list[str], email: str):
         self.command = command
@@ -263,6 +292,16 @@ class Proxy:
         self.reports = []  # threads reading quota
         self.answers = []  # (id, session) of `/usage` turns to end
         self.group = quota_group(MODEL)  # of the last prompt
+        self.spotlight = None  # where the hook agy-spotlight asks for rankings
+        if shutil.which("omp"):
+            # In agy's own folder, which its sandbox lets it reach.
+            self.spotlight = ACTIVE.with_name(f"spotlight-{os.getpid()}.sock")
+            self.spotlight.unlink(missing_ok=True)
+            server = socketserver.ThreadingUnixStreamServer(
+                str(self.spotlight), Ranking
+            )
+            server.daemon_threads = True
+            threading.Thread(target=server.serve_forever, daemon=True).start()
         self.launch(email)
 
     def request(self, method: str, params: dict) -> str:
@@ -301,7 +340,11 @@ class Proxy:
             self.command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            env={**os.environ, **FILE_AUTH},
+            env={
+                **os.environ,
+                **FILE_AUTH,
+                **({"AGY_SPOTLIGHT": str(self.spotlight)} if self.spotlight else {}),
+            },
         )
         assert child.stdin and child.stdout  # both are pipes
         self.child, self.stdin, self.stdout = child, child.stdin, child.stdout
@@ -322,7 +365,12 @@ class Proxy:
             sys.stdout.flush()
         for report in list(self.reports):
             report.join()
+        self.close()
         os._exit(child.wait())
+
+    def close(self) -> None:
+        if self.spotlight:
+            self.spotlight.unlink(missing_ok=True)
 
     def switch(self, email: str) -> dict | None:
         """Replaces the child with one signed in to an account and resumes the client's sessions in it.
@@ -749,7 +797,9 @@ class Proxy:
         with self.lock:
             child = self.child
             self.stdin.close()
-        return child.wait()
+        code = child.wait()
+        self.close()
+        return code
 
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
