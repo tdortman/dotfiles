@@ -14,8 +14,9 @@
 token is in that file when the process starts. `login` signs an account in and stores its token;
 `run` starts `agy acp` on the first stored account that has quota left and stands between it and the
 ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
-error names, and the prompt is sent again to an `agy acp` started on the next account, with the
-client's sessions resumed in it, once no other turn runs on the old one. While the client shows quota,
+error names, and goes on in an `agy acp` started on the next account, with the client's sessions
+resumed in it, once no other turn runs on the old one. `agy` stops all subagents when it ends, and leaves it
+to the model to wake them, so `run` opens those that were at work itself and has each go on. While the client shows quota,
 it is read again every few minutes, and an account found empty is left between turns, without waiting
 for a prompt to fail on it. Gemini models and Claude
 and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
@@ -51,6 +52,7 @@ import queue
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -291,6 +293,70 @@ def spotlight(session: str) -> Path:
     return ACTIVE.with_name("brain") / session / ".system_generated" / "spotlight"
 
 
+def logged(chat: str, kind: str = "") -> dict:
+    """The latest entry in agy's log of a chat, or the latest of a kind."""
+    try:
+        with (spotlight(chat).parent / "logs" / "transcript_full.jsonl").open(
+            "rb"
+        ) as log:
+            lines = [line for line in log if kind.encode() in line]
+    except OSError:
+        return {}
+    for line in reversed(lines):
+        if (row := parse(line)) and kind in ("", row.get("type")):
+            return row
+    return {}
+
+
+def subagents(session: str) -> dict[str, dict]:
+    """The subagents of a chat that were not killed, and theirs, as agy sums them up."""
+    fields = "conversation_id, workspace_uris, status, not_fully_idle"
+    found = {}
+    try:
+        uri = ACTIVE.with_name("conversation_summaries.db").as_uri() + "?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+            parents = [session]
+            for parent in parents:
+                for sub, folders, status, busy in db.execute(
+                    f"SELECT {fields} FROM conversation_summaries "
+                    "WHERE parent_conversation_id = ? AND NOT killed",
+                    (parent,),
+                ):
+                    if sub in found or sub == session:
+                        continue
+                    parents.append(sub)
+                    folder = next(iter(json.loads(folders or "[]")), "")
+                    url = urllib.parse.urlsplit(folder)
+                    found[sub] = {
+                        "parent": parent,
+                        "cwd": urllib.parse.unquote(url.path)
+                        if url.scheme == "file"
+                        else None,
+                        "busy": bool(busy) or status == "CASCADE_RUN_STATUS_RUNNING",
+                    }
+    except (sqlite3.Error, ValueError) as error:
+        print(f"agy-account: subagents are unknown: {error}", file=sys.stderr)
+    return found
+
+
+def out_of_quota(chat: str, since: str) -> set[str]:
+    """The subagents of a chat of which agy told it since then that their quota ran out."""
+    found = set()
+    for file in (spotlight(chat).parent / "messages").glob("*.json"):
+        with contextlib.suppress(OSError):  # agy may take one away
+            message = parse(file.read_bytes())
+            said = str(message.get("content"))
+            failed = re.search(r'with id "([^"]+)" encountered an error', said)
+            if (
+                failed
+                and message.get("sender") == "system"
+                and str(message.get("timestamp")) >= since
+                and QUOTA.search(said)
+            ):
+                found.add(failed[1])
+    return found
+
+
 def encode(message: dict) -> bytes:
     return json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n"
 
@@ -309,6 +375,15 @@ class Proxy:
         self.held = {}  # id of a request moving a session to its model -> the client's answer opening it, the request's params
         self.early = {}  # session whose opening answer is held -> what agy said about it meanwhile
         self.waiting = []  # turns to send once no other turn runs
+        self.calls: dict[
+            tuple, None
+        ] = {}  # (session, id) of each call of a tool that has not ended
+        # Subagents that were at work when their account ran out -> {"session", "parent", "cwd"}, "session" the chat of
+        # the client that they belong to.
+        self.cut = {}
+        # Those opened in this child as sessions of their own, and besides "request", the id of the prompt they work on,
+        # and "out", the seconds until the quota they ran out of is back.
+        self.woken = {}
         self.notices = False  # whether the client shows notices
         self.initializing = None  # id of the client's unanswered initialize
         self.quota_asked = (
@@ -515,6 +590,15 @@ class Proxy:
             by = "Spotlight" if done["ranked"] else "omp, without Spotlight,"
             which = "the chat" if own else "a subagent's chat"
             self.say(session, f"{by} trimmed {which} from {size}.", "info")
+        family = subagents(str(session))
+        for chat in paused:
+            if chat != session:
+                about = family.get(chat) or {"parent": session, "cwd": None}
+                self.cut[chat] = {
+                    "session": session,
+                    "parent": about["parent"],
+                    "cwd": about["cwd"],
+                }
         error = self.switch(self.bound)
         if error is not None:
             self.resumed = False
@@ -526,15 +610,72 @@ class Proxy:
             return
         elif turn["sent"]:
             # The chat holds the prompt itself already.
-            text = "Continue."
-            if others := [chat for chat in paused if chat != session]:
-                text += (
-                    f" These subagents were paused with you and stand where they were: {', '.join(others)}. "
-                    "Send each of them `Continue.` with send_message, then go on."
-                )
-            go_on = {"type": "text", "text": text}
-            turn["params"] = {**turn["params"], "prompt": [go_on]}
+            self.resume(turn, [chat for chat in paused if chat != session])
         self.dispatch(turn)
+
+    def interrupted(self, turn: dict) -> None:
+        """Notes the subagents of a turn that its account left without quota in the middle of their work."""
+        session, since = str(session_of(turn["params"])), turn["since"]
+        family = subagents(session)
+        failed = {sub for sub, woken in self.woken.items() if woken["out"] is not None}
+        for chat in (session, *family):
+            failed |= out_of_quota(chat, since)
+        for sub, about in family.items():
+            # One that did nothing in this turn was left busy by an `agy` that was killed.
+            last = str(logged(sub).get("created_at") or since)
+            if sub in failed or about["busy"] and last[:19] >= since[:19]:
+                self.cut[sub] = {
+                    "session": session,
+                    "parent": about["parent"],
+                    "cwd": about["cwd"],
+                }
+
+    def forget(self, session: str | None) -> None:
+        """Leaves the subagents of a chat stopped."""
+        self.cut = {
+            sub: cut for sub, cut in self.cut.items() if cut["session"] != session
+        }
+
+    def go_on(self, chat: str, paused: list[str]) -> str:
+        """What has a chat go on after a restart of agy, which stopped the subagents it had at work."""
+        text = "Continue."
+        mine = [sub for sub, woken in self.woken.items() if woken["parent"] == chat]
+        if mine:
+            text += (
+                " agy was restarted. These subagents already go on by themselves where they were, whatever a notice "
+                f"says: {', '.join(mine)}. Do not message, restart or replace them. They report to you as before."
+            )
+        if others := [sub for sub in paused if sub not in self.woken]:
+            text += (
+                f" These subagents were paused with you and stand where they were: {', '.join(others)}. "
+                "Send each of them `Continue.` with send_message, then go on."
+            )
+        # agy always has the planner of an Orchestrator go on.
+        last = logged(chat, "PLANNER_RESPONSE")
+        model = str(self.sessions.get(chat, {}).get("model")).lower()
+        calls = [call.get("name") for call in last.get("tool_calls") or []]
+        if (
+            "orchestrator" in model
+            and "orchestrator" not in str(last.get("model") or model)
+            and "enter_plan_mode" not in calls
+        ):
+            text += (
+                " Your worker was cut off in the middle of its plan. Hand it only what is left of that with "
+                "exit_plan_mode, and do not plan anew."
+            )
+        return text
+
+    def resume(self, turn: dict, paused: list[str]) -> None:
+        """Has the subagents of a turn go on after a restart of agy, and turns its prompt into one to go on."""
+        session = str(session_of(turn["params"]))
+        text = self.go_on(session, paused)
+        for sub, woken in self.woken.items():
+            if woken["session"] == session and woken["request"] is None:
+                go_on = {"type": "text", "text": self.go_on(sub, [])}
+                asked = {"sessionId": sub, "prompt": [go_on]}
+                self.text[sub] = ""
+                woken["request"] = self.request("session/prompt", asked)
+        turn["params"] = {**turn["params"], "prompt": [{"type": "text", "text": text}]}
 
     def stop(self) -> None:
         """Ends the child."""
@@ -544,21 +685,50 @@ class Proxy:
         except subprocess.TimeoutExpired:
             self.child.kill()
             self.child.wait()
+        # The client would show them at work for good.
+        for session, call in self.calls:
+            update = {"sessionUpdate": "tool_call_update", "toolCallId": call}
+            params = {"sessionId": session, "update": {**update, "status": "failed"}}
+            self.to_client(encode({"method": "session/update", "params": params}))
+        self.calls.clear()
 
     def switch(self, email: str) -> dict | None:
-        """Replaces the child with one signed in to an account and resumes the client's sessions in it.
+        """Replaces the child with one signed in to an account and resumes the client's sessions in it, and the
+        subagents that were cut off.
 
         Returns the error of a session the new child could not resume.
         """
         self.stop()
         self.launch(email)
+        cut = self.cut
         child, stdout = self.child, self.stdout
         calls = [] if self.initialize is None else [("initialize", self.initialize)]
         for session, entry in self.sessions.items():
             calls.append(("session/resume", {"sessionId": session, **entry["open"]}))
             calls += entry["settings"].values()
+        self.woken, self.cut = {}, {}
+        for sub, about in cut.items():
+            entry = self.sessions.get(about["session"])
+            if entry is None:
+                continue
+            self.woken[sub] = {**about, "request": None, "out": None}
+            opened = {**entry["open"], "sessionId": sub}
+            opened["cwd"] = about["cwd"] or opened.get("cwd")
+            calls.append(("session/resume", opened))
+            for method, params in entry["settings"].values():
+                if (
+                    method != "session/set_model"
+                    and params.get("configId", "") != "model"
+                ):
+                    calls.append((method, {**params, "sessionId": sub}))
+            if model := logged(sub, "PLANNER_RESPONSE").get("model"):
+                choice = {"sessionId": sub, "configId": "model", "value": model}
+                calls.append(("session/set_config_option", choice))
         try:
             for method, params in calls:
+                chat = params.get("sessionId")
+                if chat in cut and chat not in self.woken:
+                    continue
                 request, reply = self.request(method, params), None
                 for line in stdout:
                     message = parse(line)
@@ -567,9 +737,14 @@ class Proxy:
                         break
                     self.from_child(line)
                 if reply is None:
+                    self.cut = cut
                     return {"code": -32603, "message": "agy exited"}
                 # A model or mode the account lacks leaves the session on the account's default.
                 if method == "session/resume" and "error" in reply:
+                    if chat in cut:
+                        del self.woken[chat]  # left to the model, whom agy tells
+                        continue
+                    self.cut = cut
                     return reply["error"]
         finally:
             threading.Thread(
@@ -673,7 +848,12 @@ class Proxy:
             self.dispatch(turn)
 
     def drop(self, session: str | None) -> None:
-        """Answers a session's waiting prompt as cancelled; agy no longer has it."""
+        """Answers a session's waiting prompt as cancelled; agy no longer has it. Its subagents stop too."""
+        self.forget(session)
+        for sub, woken in self.woken.items():
+            if woken["session"] == session and woken["request"] is not None:
+                cancel = {"method": "session/cancel", "params": {"sessionId": sub}}
+                self.to_child(encode(cancel))
         for turn in [t for t in self.waiting if session_of(t["params"]) == session]:
             self.waiting.remove(turn)
             result = {"stopReason": "cancelled"}
@@ -710,6 +890,7 @@ class Proxy:
                             clock(marks[mark_key(first, group)]),
                         ),
                     )
+                self.forget(session)
                 self.to_client(turn["failure"])
                 return
             # Replacing the child would lose the other turns it is running and the sessions it is opening.
@@ -744,6 +925,14 @@ class Proxy:
                 "{}, continuing on {}.".format(" and ".join(turn["notes"]), self.bound),
                 "info",
             )
+        # agy keeps the prompt of a turn that ran out of quota, and sent again it has the model start over.
+        if turn["out"] and not turn["held"]:
+            last = str(logged(str(session), "USER_INPUT").get("content") or "")
+            turn["held"] = bool(last) and prompt_text(turn["params"]) in last
+        if turn["out"] and turn["held"]:
+            self.resume(turn, [])
+        turn["out"] = False
+        turn["since"] = datetime.datetime.now(datetime.UTC).isoformat()
         self.group = turn["group"]
         self.text[session] = ""
         self.paused(session)  # left by a turn that was cut off
@@ -801,6 +990,8 @@ class Proxy:
                 turn["query"] = query
                 turn["sent"] = False  # whether the chat holds the prompt
                 turn["paused"] = {}
+                turn["out"] = False  # whether its account ran out of quota
+                turn["held"] = False  # whether agy was seen to have logged the prompt
                 # Not worth a wait for the turns of other chats: the hook stops this one later if it is too long.
                 busy = self.turns or self.held or self.opening
                 turn["trim"] = turn["asked"] or (
@@ -849,6 +1040,21 @@ class Proxy:
         request, params = message.get("id"), message.get("params")
         if "method" in message and session_of(params) in self.early:
             self.early[session_of(params)].append(line)
+            return
+        if (
+            "method" in message
+            and isinstance(params, dict)
+            and (woken := self.woken.get(session_of(params)))
+        ):
+            if request is not None:
+                # The client knows only the chat it opened itself.
+                params["sessionId"] = woken["session"]
+                self.to_client(encode(message))
+            elif (update := params.get("update") or {}).get(
+                "sessionUpdate"
+            ) == "agent_message_chunk":
+                said = (update.get("content") or {}).get("text") or ""
+                self.text[session_of(params)] += said
             return
         if "method" not in message and isinstance(request, (str, int)):
             if request in self.opening:
@@ -919,6 +1125,11 @@ class Proxy:
                 self.to_client(encode(message))
                 self.announce()
                 return
+            elif asked := [
+                w for w in self.woken if self.woken[w]["request"] == request
+            ]:
+                self.woken[asked[0]]["out"] = self.cooldown(message, asked[0])
+                return
             elif request in self.turns:
                 turn = self.turns.pop(request)
                 message["id"] = turn["id"]
@@ -933,7 +1144,20 @@ class Proxy:
                     return
                 line = json.dumps(message).encode() + b"\n"
                 cooldown = self.cooldown(message, session_of(turn["params"]))
+                mine = [
+                    woken
+                    for woken in self.woken.values()
+                    if woken["session"] == session_of(turn["params"])
+                ]
+                if cooldown is None and ended:
+                    # A subagent opened here fails on its own prompt.
+                    outs = [w["out"] for w in mine if w["out"] is not None]
+                    cooldown = max(outs, default=None)
                 if cooldown is not None:
+                    self.interrupted(turn)
+                    turn["out"] = True
+                    for woken in mine:
+                        woken["out"] = None
                     mark(self.bound, turn["group"], cooldown)
                     turn["tried"].add(self.bound)
                     turn["notes"].append(f"{self.bound} is out of quota")
@@ -950,6 +1174,11 @@ class Proxy:
             update = params.get("update") if isinstance(params, dict) else None
             session = session_of(params)
             if isinstance(update, dict):
+                if call := update.get("toolCallId"):
+                    if update.get("status") in ("completed", "failed"):
+                        self.calls.pop((session, call), None)
+                    elif update.get("sessionUpdate") == "tool_call":
+                        self.calls[session, call] = None
                 content = update.get("content")
                 if (
                     update.get("sessionUpdate") == "user_message_chunk"

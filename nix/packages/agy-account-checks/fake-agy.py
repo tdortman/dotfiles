@@ -11,13 +11,16 @@ warning (`account model` runs out for that model only), and those under `signed_
 or resume a session. The account under `outlasts` works on a prompt until every account's cooldown
 is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled. One that
 starts with `hook ` is the payload of a PostToolUse hook, and answered with what `$HOOK` says to it. `grow N` has the
-model's last call take N tokens, `delegate N` that of a subagent, and `$HOOK` then may stop the turn. `$HOME/fake-agy-starts.json`
+model's last call take N tokens, `delegate N` that of a subagent, and `$HOOK` then may stop the turn. A prompt saying `team` has
+subagents that are stopped in several ways, and `$HOME/fake-agy-prompts.jsonl` lists the prompts of subagents. `$HOME/fake-agy-starts.json`
 lists the size at which each `agy acp` was told to summarize its chats.
 """
 
 import datetime
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
 import urllib.request
@@ -72,6 +75,46 @@ def grow(session, tokens):
         log.write(json.dumps(call) + "\n")
 
 
+def team(session, turns):
+    """Stores and logs a turn that agy could not finish, with its subagents, as agy does."""
+    folder = token_file.with_name("brain")
+    now = datetime.datetime.now(datetime.UTC)
+    logs = {session: {"type": "USER_INPUT", "content": "<USER_REQUEST>team"}}
+    with sqlite3.connect(token_file.with_name("conversation_summaries.db")) as db:
+        db.execute(
+            "CREATE TABLE conversation_summaries (conversation_id, parent_conversation_id, "
+            "workspace_uris, status, not_fully_idle, killed)"
+        )
+        for name, parent, state, killed, ago in (
+            ("sub-busy", session, "RUNNING", 0, 0),
+            ("sub-nested", "sub-busy", "RUNNING", 0, 0),
+            ("sub-empty", session, "IDLE", 0, 0),
+            ("sub-done", session, "IDLE", 0, 0),
+            ("sub-killed", session, "IDLE", 1, 0),
+            ("sub-stale", session, "RUNNING", 0, 9),
+        ):
+            then = (now - datetime.timedelta(hours=ago)).isoformat()
+            status = "CASCADE_RUN_STATUS_" + state
+            place = json.dumps([f"file:///work%20of/{name}"])
+            row = (name, parent, place, status, state == "RUNNING", killed)
+            db.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)", row
+            )
+            call = {"type": "PLANNER_RESPONSE", "model": "m-sub"}
+            logs[name] = call | {"created_at": then}
+            turns[name] = 0
+    for chat, row in logs.items():
+        log = folder / chat / ".system_generated/logs/transcript_full.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(json.dumps(row) + "\n")
+    messages = folder / session / ".system_generated/messages"
+    messages.mkdir()
+    for name in ("sub-empty", "sub-killed"):
+        said = f'The subagent X (self) with id "{name}" encountered an error and has stopped: RESOURCE_EXHAUSTED (code 429)'
+        message = {"sender": "system", "content": said, "timestamp": now.isoformat()}
+        (messages / f"{name}.json").write_text(json.dumps(message))
+
+
 def stopped(session, said):
     """Whether the hook stops a turn, after the calls of the model that the prompt asks for."""
     what, _, tokens = said.partition(" ")
@@ -109,6 +152,7 @@ def serve():
     loaded = set()  # sessions this process opened or resumed
     held = {}  # session -> id of its prompt that runs until cancelled
     prompts = {}  # session -> what this process was asked in it
+    folders = {}  # session -> where it was opened
     for line in sys.stdin:
         message = json.loads(line)
         method, params, request = (
@@ -184,6 +228,21 @@ def serve():
             model = models.get(session, "default")
             said = params["prompt"][0]["text"]
             prompts.setdefault(session, []).append(said)
+            if session.startswith("sub-"):
+                with (home / "fake-agy-prompts.jsonl").open("a") as file:
+                    asked = [account, session, model, folders[session], said]
+                    file.write(json.dumps(asked) + "\n")
+                ask = {"sessionId": session, "options": []}
+                send({"id": 7, "method": "session/request_permission", "params": ask})
+            if said == "team":
+                team(session, turns)
+                for call, status in (("c1", "completed"), ("c2", "in_progress")):
+                    start = {"sessionUpdate": "tool_call", "toolCallId": call}
+                    params = {
+                        "sessionId": session,
+                        "update": start | {"status": status},
+                    }
+                    send({"method": "session/update", "params": params})
             if account in exhausted or f"{account} {model}" in exhausted:
                 text = "Working on it.\n\u26a0\ufe0f Individual quota reached. Resets in 3h 2m.\n"
             elif said.startswith("hook "):
@@ -200,7 +259,7 @@ def serve():
                 turns[session] += 1
                 text = f"{account} answers turn {turns[session]} on {model}\n"
                 if said.startswith("Continue."):
-                    others = [chat for chat in ("sub-1", "sub-2") if chat in said]
+                    others = re.findall(r"\bsub-\w+", said)
                     text = " ".join([account, "goes on", *others]) + "\n"
             update = {
                 "sessionUpdate": "agent_message_chunk",
@@ -216,6 +275,7 @@ def serve():
         else:
             if method in ("session/load", "session/resume"):
                 loaded.add(session)
+                folders[session] = params.get("cwd")
             for said in prompts.get(session, []) if method == "session/load" else []:
                 content = {"type": "text", "text": said}
                 update = {"sessionUpdate": "user_message_chunk", "content": content}

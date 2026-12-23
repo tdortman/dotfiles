@@ -101,6 +101,7 @@ class Client:
         assert self.process.stdin and self.process.stdout  # both are pipes
         self.stdin, self.stdout = self.process.stdin, self.process.stdout
         self.messages = queue.Queue()
+        self.calls = []  # what was said of calls of tools: their ids and states
         self.extensions = queue.Queue()
         self.serial = 0
         threading.Thread(target=self.read, daemon=True).start()
@@ -129,7 +130,11 @@ class Client:
             except queue.Empty:
                 break
             if "method" in message:
-                text += message["params"]["update"]["content"]["text"]
+                update = message["params"]["update"]
+                if "toolCallId" in update:
+                    self.calls.append((update["toolCallId"], update["status"]))
+                else:
+                    text += update["content"]["text"]
             else:
                 assert message["id"] == self.serial, message
                 responses.append(message)
@@ -215,6 +220,43 @@ def rotates_when_an_account_runs_out():
     home.script()
     assert home.cli("reset").returncode == 0
     assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
+
+
+def has_subagents_go_on_after_a_switch():
+    home, c = Home(), "c@example.com"
+    home.login(A, B, c)
+    # The quota of the second account ends too, for the subagents only: the chat itself ends its turn.
+    home.script(exhausted=[A, f"{B} m-sub"])
+    client = Client(home)
+    response, said = client.prompt("team")
+    assert response["result"] == {"stopReason": "end_turn"}, response
+    # The chat goes on instead of starting over, and nothing the subagents say gets into it.
+    assert f"{B} goes on sub-busy sub-empty\n" in said, said
+    assert f"{B} is out of quota, continuing on {c}." in said, said
+    assert said.endswith(f"{c} goes on sub-busy sub-empty\n"), said
+    assert said.count(WARNING) == 1, said
+    # A call that its `agy` can no longer end does not stay at work.
+    states = [("c1", "completed"), ("c2", "in_progress"), ("c2", "failed")]
+    assert client.calls == states, client.calls
+
+    # Each that was at work is opened in its folder on its model. One that is done, killed or left from an earlier
+    # `agy` stays as it is.
+    lines = (home.path / "fake-agy-prompts.jsonl").read_text().splitlines()
+    asked = [json.loads(line) for line in lines]
+    assert sorted(entry[:4] for entry in asked) == [
+        [account, sub, "m-sub", f"/work of/{sub}"]
+        for account in (B, c)
+        for sub in ("sub-busy", "sub-empty", "sub-nested")
+    ], asked
+    for _, sub, _, _, text in asked:
+        assert text.startswith("Continue."), text
+        assert ("sub-nested" in text) == (sub == "sub-busy"), (sub, text)
+    # What a subagent asks the user is asked in the chat that the client knows.
+    assert client.extension("session/request_permission")["sessionId"] == client.session
+
+    # Later turns are the user's own.
+    assert client.prompt("next")[1] == f"{c} answers turn 3 on default\n"
+    client.close()
 
 
 def skips_an_account_that_cannot_resume():
@@ -975,6 +1017,7 @@ def opens_a_usage_dialog_in_tern():
 
 for check in (
     rotates_when_an_account_runs_out,
+    has_subagents_go_on_after_a_switch,
     skips_an_account_that_cannot_resume,
     goes_on_after_a_dot,
     returns_to_an_account_whose_cooldown_ended_during_the_turn,
