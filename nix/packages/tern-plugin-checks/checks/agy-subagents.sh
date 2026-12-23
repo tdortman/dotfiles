@@ -3,7 +3,7 @@
 # keeps off the wire about its subagents: the model each runs on, that a killed one has
 # stopped, what a call that lists or kills them did, and the ones a session had before this
 # chat; and that a click on the id a reply names a subagent by opens that subagent, which
-# takes the acp-concise plugin.
+# takes the acp-concise plugin. Also that a result agy-spotlight shortened says so.
 #
 # Usage: agy-subagents.sh TERN PLUGINS SHIM
 set -euo pipefail
@@ -36,6 +36,30 @@ ctl ready >/dev/null
 ctl run "\"$tern acp agy-shim --prompt go\"" >/dev/null
 
 wait_for "the turn did not end" "main" said "Killed the Sleeper."
+
+# A result Spotlight shortened: its folded line has what that saved, the opened call the line under it, and that
+# line the chart while the pointer is on it.
+note='[data-role="omp.notice.agent"]'
+wait_for "the folded command does not show what Spotlight saved" "main" said $'Find self \xef\x80\x85 ~2.2K'
+# found: where the middle of that line is.
+found() {
+  ctl tree .sf-work-row | jq --raw-output 'first(.. | objects | select((.text? // "" | startswith("Find self")) and .rect?)
+    | .rect | "\(.[0] + 20 | round) \(.[1] + .[3] / 2 | round)")'
+}
+# The rows move while the turn's end settles.
+ctl wait 1000 >/dev/null
+read -r x y < <(found)
+ctl click "$x" "$y" >/dev/null
+charts() { [[ $(shown "$note .sf-section-body svg") == "$1" ]]; }
+saving() { ctl tree "$note" | jq --exit-status 'any(.. | objects; .text? // "" | contains("spotlight: saved ~2.2K toks"))' >/dev/null; }
+wait_for "the opened command does not show what Spotlight saved under it" "$note" saving
+ctl hover .sf-editor >/dev/null
+wait_for "the chart of the lines shows without the pointer on the line" "$note .sf-section-body" charts 0
+ctl hover "$note .sf-head" >/dev/null
+wait_for "the pointer on the line does not show the chart of the lines" "$note .sf-section-body" charts 1
+read -r x y < <(found)
+ctl click "$x" "$y" >/dev/null
+
 wait_for "the Sleeper does not show the model it runs on" "main" said "Gemini Carbon (Medium)"
 wait_for "the killed Sleeper does not read as stopped" ".sf-tray-word" said "stopped"
 wait_for "the call that killed the Sleeper is not a Stop task card" "main" said "Stop task"

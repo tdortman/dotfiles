@@ -120,7 +120,22 @@ def kill(conversation, role):
     summaries.commit()
 
 
+def shortened():
+    # What the hook agy-spotlight leaves for a result it shortened.
+    notes = generated(SESSION) / "spotlight"
+    notes.mkdir(parents=True, exist_ok=True)
+    chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40" width="400" height="40"><path d="M0 0h2v40h-2z"/></svg>'
+    note = {
+        "saved": "~2.2K",
+        "title": "\uf005 spotlight: saved ~2.2K toks",
+        "description": f"```svg\n{chart}\n```\n\nkept 28 of 164 lines",
+    }
+    (notes / "2-call_0.json").write_text(json.dumps(note))
+    call(0, "run_command", {"CommandLine": "rg self", "toolSummary": "Find self"})
+
+
 def turn():
+    shortened()
     update(
         {
             "sessionUpdate": "agent_message_chunk",

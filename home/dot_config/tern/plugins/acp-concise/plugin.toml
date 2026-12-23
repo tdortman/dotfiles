@@ -1,7 +1,7 @@
 schema = 1
 id = "acp-concise"
 name = "ACP Concise Tools"
-version = "0.2.1"
-description = "Open an ACP subagent's transcript on its own, with its completed tool calls as one-line rows with expandable details."
+version = "0.3.0"
+description = "Open an ACP subagent's transcript on its own, with its completed tool calls as one-line rows with expandable details, and draw what Spotlight saved on a result as omp does."
 icon = "terminal"
 window = "window.luau"

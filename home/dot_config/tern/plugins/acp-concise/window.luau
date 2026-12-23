@@ -111,6 +111,95 @@ tern.css("subagents", [[
 }
 ]])
 
+tern.css("spotlight", [[
+/*
+ * The notice tern-agy-acp puts under a result Spotlight shortened is the only one with a drawing. It reads as
+ * omp's line does: what it saved, and on hover a card with the chart of the lines and what was kept.
+ */
+.sf-main:not([data-app="omp"]) [data-role="omp.notice.agent"]:has(> .sf-section-body .sfig) {
+  position: relative;
+  font: 500 12px/18px var(--sans);
+  color: var(--sf-c-accent);
+
+  &:has(> .sf-section-head > .sf-head:hover) {
+    z-index: 5;
+  }
+
+  > .sf-section-head {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+
+    > .sf-head {
+      flex: none;
+      padding: 0 6px;
+      border-radius: 5px;
+
+      &:hover {
+        background: rgb(from var(--sf-c-accent) r g b / 12%);
+      }
+    }
+
+    .sf-icon {
+      display: none;
+    }
+
+    .sf-text,
+    .sf-text > span {
+      font: inherit;
+      color: inherit;
+    }
+  }
+
+  > .sf-section-body {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    visibility: hidden;
+    pointer-events: none;
+    width: max-content;
+    max-width: 520px;
+    margin: 4px 0 0;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--bg-4);
+    box-shadow:
+      0 0 0 1px var(--l2),
+      0 12px 32px -12px rgb(0 0 0 / 50%);
+  }
+
+  > .sf-section-head:has(> .sf-head:hover) + .sf-section-body {
+    visibility: visible;
+  }
+
+  .sf-md,
+  .md {
+    margin: 0;
+    padding: 0;
+  }
+
+  .sfig,
+  .sfig-body {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
+  }
+
+  .mfig-head {
+    display: none;
+  }
+
+  .md > p {
+    margin: 6px 0 0;
+    font: 400 12px/16px var(--sans);
+    color: var(--t3);
+  }
+}
+]])
+
 local enabled = tern.kv.get("enabled") ~= false
 
 local function apply()

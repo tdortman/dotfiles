@@ -47,6 +47,7 @@ seen = set()
 address = "https://subagent.invalid/"
 mention = re.compile(r"`([0-9a-f]{8})(?:-[0-9a-f-]{27})?`")
 cut = re.compile(r"`[0-9a-f-]{0,36}$")
+noted = set()  # notes of agy-spotlight that are shown
 tails = {}  # session -> the update whose text ends mid-mention, held until the rest arrives
 
 
@@ -54,9 +55,33 @@ def text(value):
     return {"type": "text", "text": value}
 
 
-def emit(session_id, update):
+def packed(session_id, update):
     message = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}}
-    sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
+    return json.dumps(message).encode() + b"\n"
+
+
+def emit(session_id, update):
+    sys.stdout.buffer.write(packed(session_id, update))
+
+
+def shortened(session_id, call):
+    # What the hook agy-spotlight says of a result it shortened, in a file named by step and call id.
+    for path in glob.glob(os.path.join(brain, session_id, ".system_generated", "spotlight", call + ".json")):
+        if path not in noted:
+            noted.add(path)
+            with open(path, encoding="utf-8") as file:
+                return json.load(file)
+    return None
+
+
+def notice(note):
+    # The plugin acp-concise draws it as the line omp has under such a result.
+    return {
+        "sessionUpdate": "notice",
+        "severity": "info",
+        "title": note["title"],
+        "description": note["description"],
+    }
 
 
 def normalize_subagent(session_id, update):
@@ -311,7 +336,17 @@ def normalize(line):
     if kind == "agent_message_chunk":
         changed = normalize_reply(params.get("sessionId"), update)
     elif kind in ("tool_call", "tool_call_update"):
-        changed = normalize_update(params.get("sessionId"), update)
+        call, note = update.get("toolCallId"), None
+        if update.get("status") == "completed" and isinstance(session_id, str) and isinstance(call, str):
+            note = shortened(session_id, "*-" + glob.escape(call))
+        changed = normalize_update(session_id, update)
+        if note:
+            # Folded work hides the notice, and shows the summary of a command.
+            args = update.get("rawInput")
+            if update.get("name") == "run_command" and isinstance(args, dict) and args.get("toolSummary"):
+                args["toolSummary"] += " %s %s" % (note["title"][0], note["saved"])
+            message = json.dumps(message).encode() + b"\n"
+            return message + packed(session_id, notice(note))
     else:
         return line
     return b"" if changed is None else json.dumps(message).encode() + b"\n" if changed else line
@@ -458,6 +493,9 @@ def replay(child, line):
         normalize_update(session_id, update)
         if shown is not None:
             emit(session_id, update)
+            note = shortened(session_id, "%s-*" % row.get("step_index"))
+            if note:
+                emit(session_id, notice(note))
     if status == "CANCELED":
         child["stop"] = "cancelled"
 
