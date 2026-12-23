@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""A hook of `agy` that shortens long tool output the way omp does, with omp's own code (PostToolUse), and stops a
-turn and its subagents when a chat got too long, for `agy-account` to trim it and go on (PreInvocation, PreToolUse).
-It also adds what language servers find wrong in the files a chat edits. `--size FOLDER` tells `agy-account` how long a
-chat is.
+"""A hook of `agy` that shortens long tool output the way omp does, with omp's own code. It also adds what
+language servers find wrong in the files a chat edits. `--size FOLDER` tells `agy-account` how long a chat is.
 
 `agy-account run` starts that code, `shaper.ts`, behind the socket named in `AGY_SPOTLIGHT`: the hook runs in agy's
 sandbox, where omp cannot start and its credentials must not be. Elsewhere the variable is unset and output stays
@@ -187,39 +185,6 @@ def size(generated: Path) -> dict:
     return {"used": used, "idle": time.time() - then}
 
 
-def pause(call: dict) -> dict:
-    """What agy is to do before a call of the model or a message to another agent: once a chat of a conversation and
-    its subagents reached the size at which `agy-account` trims it, all of them stop, each before its next call.
-
-    The first call of a round is let through: agy starts a round that was stopped there again and again."""
-    # Only for the chats of that very process: not for an `agy` that a command starts.
-    chats = Path(os.environ["AGY_SPOTLIGHT"]).with_suffix(".json")
-    told = json.loads(chats.read_text()) if chats.exists() else {"chats": []}
-    chat = call["conversationId"]
-    root = call.get("rootConversationId") or chat
-    if root not in told["chats"]:
-        return {}
-    folder = Path(call["artifactDirectoryPath"])
-    word = folder.with_name(root) / ".system_generated" / "spotlight" / "pause"
-    if call["hookEventName"] == "PreToolUse":
-        if not word.exists():
-            return {}
-        # The parent has it continue even if its round ends here.
-        (word / chat).touch()
-        reason = "All agents are paused for a moment. End your turn now; you will be told to continue."
-        return {"decision": "deny", "reason": reason}
-    if not call["invocationNum"]:
-        return {}
-    if size(folder / ".system_generated")["used"] >= told["limit"]:
-        word.mkdir(parents=True, exist_ok=True)
-        (word / chat).write_text("full")
-    elif not word.exists():
-        return {}
-    else:
-        (word / chat).touch()
-    return {"terminationBehavior": "terminate"}
-
-
 # What a part of this fails with: the shaper is gone or answers with an error, or agy tells of a call in another way.
 FAILURES = (OSError, RuntimeError, ValueError, LookupError, TypeError)
 
@@ -264,9 +229,6 @@ def main() -> None:
         print(json.dumps(size(Path(sys.argv[2]))))
         return
     call = json.load(sys.stdin)
-    if call.get("hookEventName") in ("PreInvocation", "PreToolUse"):
-        print(json.dumps(pause(call) if os.environ.get("AGY_SPOTLIGHT") else {}))
-        return
     result = whole = call.get("result") or ""
     if os.environ.get("AGY_SPOTLIGHT") and not call.get("error"):
         steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"

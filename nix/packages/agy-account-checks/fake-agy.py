@@ -11,7 +11,7 @@ warning (`account model` runs out for that model only), and those under `signed_
 or resume a session. The account under `outlasts` works on a prompt until every account's cooldown
 is over and only it has no quota. A prompt saying `hold` runs until its session is cancelled. One that
 starts with `hook ` is the payload of a PostToolUse hook, and answered with what `$HOOK` says to it. `grow N` has the
-model's last call take N tokens, `delegate N` that of a subagent, and `$HOOK` then may stop the turn. A prompt saying `team` has
+model's last call take N tokens. A prompt saying `team` has
 subagents that are stopped in several ways, and `$HOME/fake-agy-prompts.jsonl` lists the prompts of subagents. `$HOME/fake-agy-starts.json`
 lists the size at which each `agy acp` was told to summarize its chats.
 """
@@ -42,25 +42,6 @@ def read(path, default):
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
     sys.stdout.flush()
-
-
-def hooked(event, session, root, **fields):
-    """What `$HOOK` answers to an event of a chat."""
-    payload = {
-        "hookEventName": event,
-        "conversationId": session,
-        "rootConversationId": root,
-        "artifactDirectoryPath": str(token_file.with_name("brain") / session),
-        **fields,
-    }
-    said = subprocess.run(
-        [sys.executable, os.environ["HOOK"]],
-        input=json.dumps(payload),
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    ).stdout
-    return json.loads(said)
 
 
 def grow(session, tokens):
@@ -113,27 +94,6 @@ def team(session, turns, asked):
         said = f'The subagent X (self) with id "{name}" encountered an error and has stopped: RESOURCE_EXHAUSTED (code 429)'
         message = {"sender": "system", "content": said, "timestamp": now.isoformat()}
         (messages / f"{name}.json").write_text(json.dumps(message))
-
-
-def stopped(session, said):
-    """Whether the hook stops a turn, after the calls of the model that the prompt asks for."""
-    what, _, tokens = said.partition(" ")
-    if what == "grow":
-        grow(session, tokens)
-    elif what == "delegate":
-        grow("sub-1", tokens)
-        grow("sub-2", 20_000)
-        # The first call of a round is never stopped: agy would start it over and over.
-        assert hooked("PreInvocation", "sub-1", session, invocationNum=0) == {}
-        for chat in ("sub-1", "sub-2"):
-            stop = hooked("PreInvocation", chat, session, invocationNum=1)
-            assert stop == {"terminationBehavior": "terminate"}, (chat, stop)
-        assert hooked("PreInvocation", session, session, invocationNum=0) == {}
-        told = hooked("PreToolUse", session, session, toolCall={"name": "send_message"})
-        assert told["decision"] == "deny", told
-    else:
-        return False
-    return bool(hooked("PreInvocation", session, session, invocationNum=1))
 
 
 def serve():
@@ -255,9 +215,9 @@ def serve():
                     text=True,
                     check=False,
                 ).stdout
-            elif stopped(session, said):
-                text = ""
             else:
+                if said.startswith("grow "):
+                    grow(session, said.removeprefix("grow "))
                 turns[session] += 1
                 text = f"{account} answers turn {turns[session]} on {model}\n"
                 if said.startswith("Continue."):

@@ -957,29 +957,13 @@ def trims_a_long_chat_across_accounts():
         return [(got["conversation"], got["query"]) for got in map(json.loads, asked)]
 
     note = "\n\n> Spotlight trimmed the chat from 400K to 60K tokens.\n\n"
-    assert (
-        client.prompt("grow 499000")[1] == f"{A} answers turn 1 on default\n"
-        and not trims()
-    )
-    # At the limit the turn is stopped, the chat trimmed, and the same turn goes on.
-    response, said = client.prompt("grow 501000")
-    assert said == f"{note}{A} goes on\n", said
-    assert response["result"] == {"stopReason": "end_turn"}, response
-    assert trims() == [(client.session, "grow 501000")]
-    # What the log says of the chat before that no longer counts.
-    assert client.prompt("three")[1] == f"{A} answers turn 3 on default\n"
+    # One that gets long during work is left to agy.
+    said = client.prompt("grow 501000")[1]
+    assert said == f"{A} answers turn 1 on default\n" and not trims(), said
 
-    # A chat of a subagent has all of them stopped, only that one trimmed, and all told to go on.
-    said = client.prompt("delegate 510000")[1]
-    assert said == (
-        "\n\n> Spotlight trimmed a subagent's chat from 400K to 60K tokens.\n\n"
-        f"{A} goes on sub-1 sub-2\n"
-    ), said
-    assert trims() == [("sub-1", "")]
-
-    # On another account the chat is still shortened, and trimmed when it has grown again.
+    # On another account long output is still shortened.
     home.script(exhausted=[A])
-    assert client.prompt("four")[1].endswith(f"{B} answers turn 5 on default\n")
+    assert client.prompt("four")[1].endswith(f"{B} answers turn 2 on default\n")
     payload = {
         "toolCall": {"id": "c", "name": "run_command", "args": {"CommandLine": "make"}},
         "stepIdx": 120,
@@ -988,7 +972,6 @@ def trims_a_long_chat_across_accounts():
     }
     short = json.loads(client.prompt("hook " + json.dumps(payload))[1])
     assert short["overwriteResult"].startswith("line 0 of the output\n[cut: "), short
-    assert client.prompt("grow 510000")[1] == f"{note}{B} goes on\n" and trims()
 
     def last_call(tokens, hours):
         """Has the last call of the model been that long ago."""
@@ -998,12 +981,12 @@ def trims_a_long_chat_across_accounts():
         with log.open("a") as file:
             file.write(json.dumps(call) + "\n")
 
-    # A long chat is trimmed before it takes a prompt if the user was away, and one at the limit in any case.
+    # A long chat is trimmed before it takes a prompt if the user was away.
     for tokens, hours, due in (
         (210_000, 0.9, False),
         (190_000, 9, False),
         (210_000, 1.1, True),
-        (500_000, 0, True),
+        (510_000, 0, False),
     ):
         (brain / ".system_generated/spotlight/trimmed.json").unlink(missing_ok=True)
         last_call(tokens, hours)
@@ -1015,20 +998,18 @@ def trims_a_long_chat_across_accounts():
     # `/compact` trims and does no more.
     assert client.prompt("/compact")[1] == note and trims() == [(client.session, "")]
     starts = json.loads((home.path / "fake-agy-starts.json").read_text())
-    assert set(starts) == {"95%"}, starts
+    assert set(starts) == {"500000"}, starts
 
-    # A chat that cannot be trimmed stays as it is when that was asked for. Else it goes on too, and is left to agy's
-    # own summary.
+    # A chat that cannot be trimmed stays as it is when that was asked for. Else it goes on too.
     (home.path / "fail").touch()
-    log.unlink()
     said = client.prompt("/compact")[1]
     assert said == "\n\n> The chat stays as it is: unknown format\n\n", said
-    said = client.prompt("grow 510000")[1]
-    assert "agy summarizes long ones: unknown format" in said, said
-    assert said.endswith(f"{B} goes on\n"), said
-    starts = json.loads((home.path / "fake-agy-starts.json").read_text())
-    assert starts[-1] == "500000" and len(trims()) == 2, starts
-    assert client.prompt("grow 510000")[1].startswith(f"{B} answers") and not trims()
+    log.unlink()
+    last_call(210_000, 2)
+    said = client.prompt("next")[1]
+    assert "cannot trim chats of agy 1.6.1: unknown format" in said, said
+    assert f"{B} answers turn" in said and len(trims()) == 2, said
+    assert client.prompt("next")[1].startswith(f"{B} answers") and not trims()
     client.close()
     assert not list(home.path.glob(".gemini/antigravity-cli/spotlight-*"))
 
@@ -1038,14 +1019,14 @@ def warns_when_agy_stores_chats_differently():
     home.login(A)
     (home.path / "moved").touch()
     client = Client(home)
-    # Said after the first turn, long before a chat would have to be trimmed, and once.
+    # Said after the first turn, long before a chat is to be trimmed, and once.
     said = client.prompt("one")[1]
     assert said.startswith(f"{A} answers turn 1 on default\n"), said
     assert "cannot trim chats of agy 1.6.1" in said and "moved" in said, said
     assert "~/.local/share/agy-spotlight/shaper.ts" in said, said
     assert client.prompt("two")[1] == f"{A} answers turn 2 on default\n"
     starts = json.loads((home.path / "fake-agy-starts.json").read_text())
-    assert starts == ["95%", "500000"], starts
+    assert starts == ["500000"], starts
     client.close()
 
 

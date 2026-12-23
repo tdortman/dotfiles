@@ -1,20 +1,5 @@
 {
   "spotlight": {
-    "PreInvocation": [
-      {
-        "type": "command",
-        "command": "\"$HOME/.local/bin/agy-spotlight\"",
-        "timeout": 10
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "send_message|invoke_subagent",
-        "hooks": [
-          { "command": "\"$HOME/.local/bin/agy-spotlight\"", "timeout": 10 }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "matcher": "run_command|read_file|edit_file|write_file|search_web|call_mcp_tool|mcp_.*|manage_task|manage_subagents",

@@ -23,10 +23,10 @@ for a prompt to fail on it. Gemini models and Claude
 and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
 settings, rules, MCP servers and conversations.
 `run` also starts the shaper that shortens long tool output for the hook `agy-spotlight`: it needs omp and
-its login, which agy's sandbox keeps from the hook. The hook also stops a turn and its subagents when a chat
-of theirs reached COMPACT tokens. `run` then has the shaper cut what matters least from the chat as agy
-stores it, starts `agy acp` again and has them go on, so no model works from a summary of its chat. A chat
-the user comes back to after RETURN is trimmed before it goes on.
+its login, which agy's sandbox keeps from the hook. On `/compact`, and when the user comes back to a
+long chat after RETURN, the shaper also cuts what matters least from the chat as agy stores it, between
+two `agy acp`. A chat that gets too long during work is left to agy, which summarizes it at COMPACT tokens:
+that costs half as much per call of the model, as the summary is far smaller than a trimmed chat.
 A lone `.` has the model go on where it stopped, as in omp.
 An MCP server that signs in with OAuth has one login for all of them, kept beside that token
 file; `mcp` signs in to it again when that login ran out.
@@ -89,8 +89,7 @@ CLOUD = os.environ.get("CLOUD_CODE_URL") or "https://daily-cloudcode-pa.googleap
 # Where agy has an MCP server send the browser, to show the code to paste.
 CALLBACK = "https://antigravity.google/oauth-callback"
 FILE_AUTH = {"SSH_TTY": "agy-account"}
-# The tokens at which a chat is trimmed, as `compaction` in omp's settings: at 80 % of the context or here, whichever is
-# lower. Every model agy offers has a context of a million tokens, so it is always here.
+# The tokens at which agy summarizes a chat.
 COMPACT = int(os.environ.get("AGY_ACCOUNT_COMPACT") or 500_000)
 # Seconds after which a chat of that many tokens is trimmed when the user comes back to it: Google has mostly forgotten
 # it by then, and reads all of it again. The tokens are omp's default.
@@ -421,9 +420,7 @@ class Proxy:
         self.answers = []  # (id, session) of `/usage` turns to end
         self.group = quota_group(MODEL)  # of the last prompt
         self.spotlight = None  # where the hook agy-spotlight has output shortened
-        self.trims = (
-            False  # whether long chats are trimmed here, and not summarized by agy
-        )
+        self.trims = False  # whether the shaper can trim chats
         # `omp` itself may be a wrapper that starts it in a sandbox.
         omp = shutil.which("unsafe-omp") or shutil.which("omp")
         if omp and SHAPER.exists():
@@ -483,8 +480,7 @@ class Proxy:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env={
-                # agy summarizes a chat itself where nothing trims it, or where that comes too late.
-                "AGY_CLI_AUTO_COMPACT_OVERRIDE": "95%" if self.trims else str(COMPACT),
+                "AGY_CLI_AUTO_COMPACT_OVERRIDE": str(COMPACT),
                 **os.environ,
                 **FILE_AUTH,
                 **({"AGY_SPOTLIGHT": str(self.spotlight)} if self.spotlight else {}),
@@ -515,31 +511,12 @@ class Proxy:
     def close(self) -> None:
         if self.spotlight:
             self.spotlight.unlink(missing_ok=True)
-            self.spotlight.with_suffix(".json").unlink(missing_ok=True)
 
     def hear(self) -> None:
         """Takes the shaper's answers, and None once it ended."""
         for line in self.shaper.stdout or ():
             self.trimmed.put(parse(line))
         self.trimmed.put(None)
-
-    def watch(self) -> None:
-        """Tells the hook agy-spotlight which chats to stop, and at what size."""
-        if self.spotlight:
-            told = {"limit": COMPACT, "chats": [*self.sessions] if self.trims else []}
-            write(self.spotlight.with_suffix(".json"), json.dumps(told).encode())
-
-    def paused(self, session: str | None) -> dict[str, bool]:
-        """The chats of a session and its subagents that the hook stopped, and whether each is to be trimmed. They
-        count as told."""
-        if not (self.trims and session and session in self.sessions):
-            return {}
-        folder = spotlight(session) / "pause"
-        found = {}
-        if folder.exists():
-            found = {word.name: bool(word.read_text()) for word in folder.iterdir()}
-            shutil.rmtree(folder)
-        return found
 
     def due(self, session: str | None) -> bool:
         """Whether a chat is to be trimmed before it takes another prompt."""
@@ -555,9 +532,7 @@ class Proxy:
         if done.returncode or not chat:
             return False
         away, long = RETURN
-        return chat["used"] >= COMPACT or (
-            chat["used"] >= long and chat["idle"] >= away
-        )
+        return chat["used"] >= long and chat["idle"] >= away
 
     def shape(self, asked: dict) -> dict:
         """The shaper's answer to a request, with an `error` if it cannot do it."""
@@ -572,13 +547,12 @@ class Proxy:
         return {"error": "the shaper does not answer"}
 
     def give_up(self, session: str | None, problem: str) -> None:
-        """Leaves long chats to agy from the next child on, and tells the user how to have that fixed."""
-        # Not tried again: the hook would stop every turn, and a late answer be taken for that of another chat.
+        """Trims no more chats, and tells the user how to have that fixed."""
+        # Not tried again: a late answer would be taken for that of another chat.
         self.trims = False
-        self.watch()
         self.say(
             session,
-            f"Spotlight cannot trim chats of agy {self.version}, so agy summarizes long ones: {problem}. "
+            f"Spotlight cannot trim chats of agy {self.version}: {problem}. "
             "If agy was just updated, have an agent fix how ~/.local/share/agy-spotlight/shaper.ts reads its chats.",
         )
 
@@ -590,43 +564,27 @@ class Proxy:
         self.checked = bool(done.get("checked"))
         if "error" in done:
             self.give_up(session, done["error"])
-            # The child was told to leave long chats alone.
-            if not (self.turns or self.held or self.opening or self.waiting):
-                self.switch(self.bound)
 
     def trim(self, turn: dict) -> None:
-        """Cuts what matters least from the chats of a turn and has the turn go on, once no other turn runs."""
+        """Cuts what matters least from the chat of a turn before the turn starts, once no other turn runs."""
         session = session_of(turn["params"])
         if self.turns or self.held or self.opening:
             self.waiting.append(turn)
             return
-        paused: dict[str, bool] = turn["paused"] or {str(session): True}
-        turn["trim"], turn["paused"] = False, {}
+        turn["trim"] = False
         self.stop()
-        for chat in [chat for chat, full in paused.items() if full]:
-            own = chat == session
-            query = turn["query"] if own and not turn["asked"] else ""
-            done = self.shape({"conversation": chat, "target": TARGET, "query": query})
-            if problem := done.get("error"):
-                if turn["asked"]:
-                    self.say(session, f"The chat stays as it is: {problem}")
-                    break
+        query = "" if turn["asked"] else turn["query"]
+        done = self.shape({"conversation": session, "target": TARGET, "query": query})
+        if problem := done.get("error"):
+            if turn["asked"]:
+                self.say(session, f"The chat stays as it is: {problem}")
+            else:
                 self.give_up(session, problem)
-                break
+        else:
             size = f"{done['before'] // 1000}K to {done['after'] // 1000}K tokens"
             # Without Spotlight omp ranks by rules of its own.
             by = "Spotlight" if done["ranked"] else "omp, without Spotlight,"
-            which = "the chat" if own else "a subagent's chat"
-            self.say(session, f"{by} trimmed {which} from {size}.", "info")
-        family = subagents(str(session))
-        for chat in paused:
-            if chat != session:
-                about = family.get(chat) or {"parent": session, "cwd": None}
-                self.cut[chat] = {
-                    "session": session,
-                    "parent": about["parent"],
-                    "cwd": about["cwd"],
-                }
+            self.say(session, f"{by} trimmed the chat from {size}.", "info")
         error = self.switch(self.bound)
         if error is not None:
             self.resumed = False
@@ -636,9 +594,6 @@ class Proxy:
             result = {"stopReason": "end_turn"}
             self.to_client(encode({"id": turn["id"], "result": result}))
             return
-        elif turn["sent"]:
-            # The chat holds the prompt itself already.
-            self.resume(turn, [chat for chat in paused if chat != session])
         self.dispatch(turn)
 
     def interrupted(self, turn: dict) -> None:
@@ -665,7 +620,7 @@ class Proxy:
                 if about["session"] == session and not about.get("request"):
                     del stopped[sub]
 
-    def go_on(self, chat: str, paused: list[str]) -> str:
+    def go_on(self, chat: str) -> str:
         """What has a chat go on after a restart of agy, which stopped the subagents it had at work."""
         text = "Continue."
         mine = [sub for sub, woken in self.woken.items() if woken["parent"] == chat]
@@ -673,11 +628,6 @@ class Proxy:
             text += (
                 " agy was restarted. These subagents already go on by themselves where they were, whatever a notice "
                 f"says: {', '.join(mine)}. Do not message, restart or replace them. They report to you as before."
-            )
-        if others := [sub for sub in paused if sub not in self.woken]:
-            text += (
-                f" These subagents were paused with you and stand where they were: {', '.join(others)}. "
-                "Send each of them `Continue.` with send_message, then go on."
             )
         # agy always has the planner of an Orchestrator go on.
         last = logged(chat, "PLANNER_RESPONSE")
@@ -694,13 +644,13 @@ class Proxy:
             )
         return text
 
-    def resume(self, turn: dict, paused: list[str]) -> None:
+    def resume(self, turn: dict) -> None:
         """Has the subagents of a turn go on after a restart of agy, and turns its prompt into one to go on."""
         session = str(session_of(turn["params"]))
-        text = self.go_on(session, paused)
+        text = self.go_on(session)
         for sub, woken in self.woken.items():
             if woken["session"] == session and woken["request"] is None:
-                go_on = {"type": "text", "text": self.go_on(sub, [])}
+                go_on = {"type": "text", "text": self.go_on(sub)}
                 asked = {"sessionId": sub, "prompt": [go_on]}
                 self.text[sub] = ""
                 woken["request"] = self.request("session/prompt", asked)
@@ -991,13 +941,11 @@ class Proxy:
             parts = [b.get("text") or "" for b in turn["params"].get("prompt") or []]
             turn["held"] = bool(last) and all(part in last for part in parts)
         if turn["out"] and turn["held"]:
-            self.resume(turn, [])
+            self.resume(turn)
         turn["out"] = False
         turn["since"] = datetime.datetime.now(datetime.UTC).isoformat()
         self.group = turn["group"]
         self.text[session] = ""
-        self.paused(session)  # left by a turn that was cut off
-        turn["sent"] = True
         self.turns[self.request("session/prompt", turn["params"])] = turn
 
     def from_client(self, line: bytes) -> None:
@@ -1031,7 +979,6 @@ class Proxy:
                 self.drop(session_of(params))
                 if method == "session/close":
                     self.sessions.pop(session_of(params), None)
-                    self.watch()
             elif method == "session/prompt" and "id" in message:
                 query = prompt_text(params)
                 # Tern puts the chat so far before a message that was edited, for the model only.
@@ -1052,12 +999,10 @@ class Proxy:
                     "asked": self.trims and prompt_text(params).strip() == "/compact",
                 }
                 turn["query"] = query
-                turn["sent"] = False  # whether the chat holds the prompt
-                turn["paused"] = {}
                 turn["out"] = False  # whether its account ran out of quota
                 turn["resting"] = False  # whether it waits for quota
                 turn["held"] = False  # whether agy was seen to have logged the prompt
-                # Not worth a wait for the turns of other chats: the hook stops this one later if it is too long.
+                # Not worth a wait for the turns of other chats: agy summarizes this one later if it is too long.
                 busy = self.turns or self.held or self.opening
                 turn["trim"] = turn["asked"] or (
                     not busy and self.due(session_of(params))
@@ -1135,7 +1080,6 @@ class Proxy:
                     }
                     entry = self.sessions.setdefault(session, {"settings": {}})
                     entry["open"] = resume
-                    self.watch()
                     entry["model"] = model_of(result) or entry.get("model")
                     # Only session/new opens a session it does not name; a fork goes on with the model of its source.
                     # The answer waits until the session runs on its model, so the client sees that one and sends no
@@ -1202,11 +1146,6 @@ class Proxy:
                 ended = (
                     isinstance(result, dict) and result.get("stopReason") == "end_turn"
                 )
-                turn["paused"] = self.paused(session_of(turn["params"]))
-                if turn["paused"] and ended:
-                    turn["trim"] = True
-                    self.dispatch(turn)
-                    return
                 line = json.dumps(message).encode() + b"\n"
                 cooldown = self.cooldown(message, session_of(turn["params"]))
                 mine = [
