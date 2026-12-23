@@ -73,6 +73,7 @@ async function load() {
 		].map(part),
 	);
 	const core = await import(`@oh-my-pi/pi-agent-core@${version}`);
+	const { resolveModelTokenizer } = await import(`@oh-my-pi/pi-catalog@${version}/model-tokenizer`);
 	const settings = await config.Settings.init({ cwd: homedir() });
 	const client = access.createSpotlightClient(settings);
 	return {
@@ -84,6 +85,8 @@ async function load() {
 		...ledger,
 		version,
 		client,
+		// Models that omp does not know, such as an Orchestrator, are Gemini 4 too.
+		tokenizer: (model = "") => new core.Tokenizer({ tokenizer: resolveModelTokenizer(model) ?? "gemini4" }),
 		thinking: () => options.cfgSpotlightThinking.get(settings),
 		enabled: () => options.cfgSpotlightExperimentEnabled.get(settings),
 		scorer: () => new scorer.RecordingScorer(client, options.cfgSpotlightThinking.get(settings)),
@@ -97,6 +100,8 @@ class Conversation {
 	messages: Message[] = [];
 	/** The first message still in the model's context: a checkpoint replaces all before it. */
 	from = 0;
+	/** The model that answered last. */
+	model?: string;
 	#offset = 0;
 	/** The first step after the chat was last trimmed. */
 	readonly #kept: number;
@@ -125,6 +130,7 @@ class Conversation {
 
 	#add(entry: any) {
 		const content: Block[] = entry.content ? [{ type: "text", text: entry.content }] : [];
+		this.model = entry.model || this.model;
 		if (entry.type === "CHECKPOINT" || entry.step_index < this.#kept) this.from = this.messages.length;
 		if (entry.type === "USER_INPUT") {
 			const asked = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(entry.content ?? "")?.[1];
@@ -201,13 +207,15 @@ async function answer(asked: Request) {
 		{ save },
 		undefined,
 		false,
+		// omp compares this with estimates of its own.
 		{ text: asked.plain, tokens: omp.countTokens(asked.plain) },
 	);
 	if (outcome.capped || outcome.text === text) return {};
+	const tokenizer = omp.tokenizer(chat.model);
 	return {
 		text: outcome.text,
 		copy,
-		saved: omp.countTokens(asked.plain) - outcome.outTokens,
+		saved: tokenizer.countTokens(asked.plain) - tokenizer.countTokens(outcome.text),
 		scores: outcome.lines?.scores ?? [],
 		why: (outcome.lines?.why ?? []).map((reason?: string) => reason ?? "-").join(""),
 		kept: (outcome.lines?.kept ?? []).filter(Boolean).length,
@@ -382,9 +390,15 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 	const db = open(conversation, { readwrite: true });
 	try {
 		const { rows, entries, steps } = stored(db);
+		const logged = new Conversation(
+			join(generated(conversation), "logs/transcript_full.jsonl"),
+			undefined,
+			trimmedFile(conversation),
+		);
+		logged.read();
 		const { plan, ranking } = await omp.planSpotlightCompaction(
 			entries,
-			new omp.Tokenizer(),
+			omp.tokenizer(logged.model),
 			{ ...omp.AGGRESSIVE_SHAKE_CONFIG, targetTokens: target },
 			{ client: omp.client, query, thinking: omp.thinking(), artifactId: "0" },
 		);
