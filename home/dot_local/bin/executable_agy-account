@@ -25,6 +25,7 @@ its login, which agy's sandbox keeps from the hook. The hook also stops a turn a
 of theirs reached COMPACT tokens. `run` then has the shaper cut what matters least from the chat as agy
 stores it, starts `agy acp` again and has them go on, so no model works from a summary of its chat. A chat
 the user comes back to after RETURN is trimmed before it goes on.
+A lone `.` has the model go on where it stopped, as in omp.
 An MCP server that signs in with OAuth has one login for all of them, kept beside that token
 file; `mcp` signs in to it again when that login ran out.
 
@@ -104,6 +105,12 @@ QUOTA = re.compile(
     r"RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|\bcode 429\b|quota (?:limit )?reached|exhausted your quota",
     re.IGNORECASE,
 )
+# What omp has its model read when the user sends a lone `.` to go on.
+CONTINUE = """Continue.
+
+MUST resume most recent intent; complete unfinished work.
+If interrupted mid-step: resume where stopped.
+NEVER pause to summarize progress, re-confirm plan, or ask whether to proceed; continue."""
 OPENING = ("session/new", "session/load", "session/resume", "session/fork")
 SETTINGS = ("session/set_model", "session/set_mode", "session/set_config_option")
 GEMINI, THIRD_PARTY = "Gemini", "Claude/GPT"
@@ -776,6 +783,11 @@ class Proxy:
                     self.sessions.pop(session_of(params), None)
                     self.watch()
             elif method == "session/prompt" and "id" in message:
+                query = prompt_text(params)
+                if query.strip() == "." and len(params["prompt"]) == 1:
+                    query = ""  # it says nothing about what matters in the chat
+                    go_on = {"type": "text", "text": CONTINUE}
+                    params = {**params, "prompt": [go_on]}
                 turn = {
                     "id": message["id"],
                     "params": params,
@@ -786,7 +798,7 @@ class Proxy:
                     # `/compact` alone asks to trim the chat and do no more.
                     "asked": self.trims and prompt_text(params).strip() == "/compact",
                 }
-                turn["query"] = prompt_text(params)
+                turn["query"] = query
                 turn["sent"] = False  # whether the chat holds the prompt
                 turn["paused"] = {}
                 # Not worth a wait for the turns of other chats: the hook stops this one later if it is too long.
@@ -938,6 +950,16 @@ class Proxy:
             update = params.get("update") if isinstance(params, dict) else None
             session = session_of(params)
             if isinstance(update, dict):
+                content = update.get("content")
+                if (
+                    update.get("sessionUpdate") == "user_message_chunk"
+                    and isinstance(content, dict)
+                    and str(content.get("text")).strip() == CONTINUE
+                ):
+                    content["text"] = (
+                        "."  # as the user wrote it, in a chat opened again
+                    )
+                    line = encode(message)
                 if update.get("sessionUpdate") == "agent_message_chunk" and isinstance(
                     content := update.get("content"), dict
                 ):

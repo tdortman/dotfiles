@@ -108,6 +108,7 @@ def serve():
     models = {}
     loaded = set()  # sessions this process opened or resumed
     held = {}  # session -> id of its prompt that runs until cancelled
+    prompts = {}  # session -> what this process was asked in it
     for line in sys.stdin:
         message = json.loads(line)
         method, params, request = (
@@ -182,6 +183,7 @@ def serve():
                 continue
             model = models.get(session, "default")
             said = params["prompt"][0]["text"]
+            prompts.setdefault(session, []).append(said)
             if account in exhausted or f"{account} {model}" in exhausted:
                 text = "Working on it.\n\u26a0\ufe0f Individual quota reached. Resets in 3h 2m.\n"
             elif said.startswith("hook "):
@@ -214,6 +216,11 @@ def serve():
         else:
             if method in ("session/load", "session/resume"):
                 loaded.add(session)
+            for said in prompts.get(session, []) if method == "session/load" else []:
+                content = {"type": "text", "text": said}
+                update = {"sessionUpdate": "user_message_chunk", "content": content}
+                params = {"sessionId": session, "update": update}
+                send({"method": "session/update", "params": params})
             send({"id": request, "result": {}})
         sessions_file.write_text(json.dumps(turns))
 

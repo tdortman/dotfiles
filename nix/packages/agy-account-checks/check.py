@@ -240,6 +240,23 @@ def skips_an_account_that_cannot_resume():
     client.close()
 
 
+def goes_on_after_a_dot():
+    home = Home()
+    home.login(A)
+    client = Client(home)
+    client.prompt("one")
+    # The model is told to go on, and a chat opened again shows what the user wrote.
+    said = client.prompt(" .\n")[1]
+    assert said == f"{A} goes on\n", said
+    where = {"sessionId": client.session, "cwd": str(home.path), "mcpServers": []}
+    shown = client.call("session/load", where)[1]
+    assert shown == "one.", shown
+    # Any other message is left alone.
+    said = client.prompt(". ok")[1]
+    assert said == f"{A} answers turn 3 on default\n", said
+    client.close()
+
+
 def returns_to_an_account_whose_cooldown_ended_during_the_turn():
     home = Home()
     home.login(A, B)
@@ -947,6 +964,7 @@ def opens_a_usage_dialog_in_tern():
 for check in (
     rotates_when_an_account_runs_out,
     skips_an_account_that_cannot_resume,
+    goes_on_after_a_dot,
     returns_to_an_account_whose_cooldown_ended_during_the_turn,
     leaves_agy_alone_without_accounts,
     orders_and_removes_accounts,
