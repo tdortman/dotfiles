@@ -55,12 +55,13 @@ start() {
 }
 
 # load_plugins: loads the plugins. One whose manifest Tern refuses loads nothing, so each
-# must have put a sheet in the window.
+# that has styles must have put a sheet in the window.
 load_plugins() {
   local sheets plugin
   ctl plugins fixtures >/dev/null
   sheets=$(ctl css | jq --raw-output '.sheets[].name')
   for plugin in "$work"/checkout/app/tern-plugins/fixtures/*/; do
+    grep --recursive --quiet --extended-regexp '^styles|tern\.css\(' "$plugin" || continue
     plugin=$(basename "$plugin")
     grep --quiet "^plugin:local:$plugin:" <<<"$sheets" ||
       fail "Tern loaded nothing of the plugin $plugin; its plugins' sheets are: $(grep ^plugin: <<<"$sheets" | tr '\n' ' ')"

@@ -1,0 +1,7 @@
+schema = 1
+id = "close-browsers"
+name = "Close browsers"
+version = "0.1.0"
+description = "Close every browser block in the current tab from the palette."
+icon = "globe"
+window = "window.luau"
