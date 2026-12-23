@@ -53,6 +53,7 @@
     "docs.help"
   ],
   "surface_tab_width": 4,
+  "surface_fold_finished": true,
   "surface_fold_thinking": true,
   "chat_width": "Wide",
   "native_prompt": false,
