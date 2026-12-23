@@ -69,20 +69,6 @@
           readwriteDirs = [ "~/.codex" ];
         }
         {
-          package = agents.cursor-agent;
-
-          launchArgs.sandboxed = [
-            "--force"
-            "--approve-mcps"
-          ];
-
-          readwriteDirs = [
-            "~/.cursor"
-            "~/.config/cursor"
-            "~/.cache/cursor-compile-cache"
-          ];
-        }
-        {
           package = agents.mistral-vibe;
 
           binaries = [

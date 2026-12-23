@@ -119,7 +119,6 @@
       ]
       ++ (with inputs.llm-agents.packages.${system}; [
         copilot-cli
-        cursor-agent
         droid
         omp
         opencode
