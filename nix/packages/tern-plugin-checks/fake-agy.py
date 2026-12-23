@@ -127,14 +127,52 @@ def shortened():
     chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40" width="400" height="40"><path d="M0 0h2v40h-2z"/></svg>'
     note = {
         "saved": "~2.2K",
-        "title": "\uf005 spotlight: saved ~2.2K toks",
+        "title": "\uf005 spotlight: saved ~2.2K toks · a.txt",
         "description": f"```svg\n{chart}\n```\n\nkept 28 of 164 lines",
     }
     (notes / "2-call_0.json").write_text(json.dumps(note))
     call(0, "run_command", {"CommandLine": "rg self", "toolSummary": "Find self"})
 
 
+def said(kind, words):
+    update({"sessionUpdate": kind, "content": {"type": "text", "text": words}})
+
+
+def orchestrate():
+    # An Orchestrator plans, hands the plan to its worker in the same chat, and takes its report.
+    logs = generated(SESSION) / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+
+    def runs(model):
+        time.sleep(0.5)  # a model takes longer than the shim to see what was logged
+        with (logs / "transcript_full.jsonl").open("a") as log:
+            log.write(json.dumps(response(model)) + "\n")
+
+    store = HOME / "conversations" / (SESSION + ".db")
+    store.parent.mkdir(exist_ok=True)
+    with sqlite3.connect(store) as chat:
+        chat.execute("CREATE TABLE gen_metadata (idx integer, data blob)")
+        # The only place that names the worker's model.
+        named = b"\x12\x1bGemini Nova (Orchestrator)\x1a\x17gemini-flash-worker-agy"
+        chat.execute("INSERT INTO gen_metadata VALUES (0, ?)", (named,))
+    runs("gemini-pro-orchestrator-neon")
+    call(10, "run_command", {"CommandLine": "ls", "toolSummary": "Look around"})
+    call(
+        11,
+        "exit_plan_mode",
+        {"plan": "# Port the parser\n\n1. Move `parse`\n2. Test it"},
+    )
+    runs("gemini-flash-worker-agy")
+    said("agent_thought_chunk", "Moving it")
+    call(12, "run_command", {"CommandLine": "mv", "toolSummary": "Move the parser"})
+    call(13, "enter_plan_mode", {"reason": "Moved. **All tests pass.**"})
+    runs("gemini-pro-orchestrator-neon")
+    call(14, "run_command", {"CommandLine": "git diff", "toolSummary": "Review it"})
+    said("agent_message_chunk", "Parser ported.\n\n")
+
+
 def turn():
+    orchestrate()
     shortened()
     update(
         {

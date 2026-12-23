@@ -14,6 +14,7 @@ import urllib.parse
 # Tern renders commands, files, web searches and step lists from agy itself; these calls it shows as
 # their raw arguments, so they take the names and arguments of the cards Tern has for them.
 label_names = ("send_message", "schedule", "manage_subagents", "ask_question", "call_mcp_tool", "manage_task")
+plan_names = ("enter_plan_mode", "exit_plan_mode")
 pending = {}
 
 # agy keeps subagent work off the wire (google-antigravity/antigravity-cli#1887), so it is read from
@@ -40,6 +41,8 @@ held = {}  # (owner, invoke_subagent call id) -> {"prompt", "deadline", "updates
 reported = set()  # (owner, prompt) of subagents reported as sessions
 tasks = {}  # background task -> its command
 children = []
+workers = {}  # session -> the worker of an Orchestrator that is at work in it: {"id", "input", "model", "spoke"}
+routed = {}  # (session, call id) -> the worker that made the call
 inbox = []
 seen = set()
 # An agent names a subagent in a reply by the start of its id in a code span, which Tern takes for a commit.
@@ -262,6 +265,91 @@ def normalize_label(session_id, name, update):
     return True
 
 
+def logged_models(session_id):
+    # The models of the latest responses agy logged, in order.
+    try:
+        with open(os.path.join(brain, session_id, ".system_generated", "logs", "transcript_full.jsonl"), "rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - (4 << 20)))
+            found = re.findall(rb"\"model\": ?\"([\w.-]+)\"", file.read())
+    except OSError:
+        return []
+    return [model.decode() for model in found]
+
+
+def worker_model(session_id):
+    # agy logs a worker under an id that it lists no name for. What it stores of each call has the name.
+    try:
+        uri = pathlib.Path(home, "conversations", session_id + ".db").as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=0.2)
+        try:
+            for (data,) in db.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 20"):
+                match = re.search(rb"([A-Z][\w .]+) \(Orchestrator\)", data or b"")
+                if match:
+                    return match.group(1).decode()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def settle(session_id):
+    worker = workers.pop(session_id, None)
+    if worker:
+        state = {"state": "idle", "stopReason": "end_turn"}
+        emit(session_id, {"sessionUpdate": "subagent_update", "sessionId": worker["id"], "state": state})
+
+
+def normalize_plan(session_id, name, update):
+    # An Orchestrator plans with one model and leaves plan mode to hand the plan to a faster one, which works in
+    # the same chat and enters plan mode to report back. That worker is shown as a subagent.
+    args = update.get("rawInput") or update.get("args")
+    if not isinstance(args, dict):
+        return False
+    leaves = name == "exit_plan_mode"
+    said = str(args.get("plan" if leaves else "reason") or "")
+    # A call that starts as completed is of a chat that was opened again, whose log goes on after it.
+    again = update.get("sessionUpdate") == "tool_call" and update.get("status") == "completed"
+    logged = logged_models(session_id) if leaves else []
+    planned = any("orchestrator" in model for model in (logged if again else logged[-1:]))
+    if planned if leaves else session_id in workers:
+        if update.get("status") == "completed":
+            call = update.get("toolCallId")
+            if leaves:
+                settle(session_id)
+                worker = "%s-%s" % (session_id, call)
+                introduce(session_id, worker, "Worker", said, call)
+                emit(session_id, {"sessionUpdate": "subagent_update", "sessionId": worker, "state": {"state": "running"}})
+                shown = {"name": sessions[worker][1], "prompt": said, "subagent_type": "worker"}
+                workers[session_id] = {"id": worker, "input": shown, "model": None, "spoke": False}
+            else:
+                emit(workers[session_id]["id"], {"sessionUpdate": "agent_message_chunk", "content": text(said + "\n\n")})
+                settle(session_id)
+        return None
+    for key in ("name", "args", "rawInput"):
+        update.pop(key, None)
+    update["title"], update["kind"] = "Plan" if leaves else "Back to planning", "think"
+    update["content"] = [{"type": "content", "content": text(said)}]
+    return True
+
+
+def route(session_id, kind, update):
+    # The session that shows an update: a worker thinks and calls tools in one of its own, and replies in the chat.
+    worker, key = workers.get(session_id), (session_id, update.get("toolCallId"))
+    if worker:
+        worker["spoke"] = kind == "agent_message_chunk"
+        if kind == "agent_thought_chunk":
+            return worker["id"]
+        if kind == "tool_call" and update.get("name") != "invoke_subagent":
+            routed[key] = worker["id"]
+            model = None if worker["model"] else worker_model(session_id)
+            if model:
+                worker["model"] = model
+                shown = {"toolCallId": worker["id"], "rawInput": {**worker["input"], "model": model}}
+                emit(session_id, {"sessionUpdate": "tool_call_update", **shown})
+    return routed.get(key, session_id) if kind in ("tool_call", "tool_call_update") else session_id
+
+
 def normalize_update(session_id, update):
     name = update.get("name")
     key = (session_id, update.get("toolCallId"))
@@ -270,12 +358,14 @@ def normalize_update(session_id, update):
             name = pending.get(key)
         if update.get("status") in ("completed", "failed"):
             pending.pop(key, None)
-        elif name == "invoke_subagent" or name in label_names:
+        elif name == "invoke_subagent" or name in label_names or name in plan_names:
             pending[key] = name
     if name == "invoke_subagent":
         return normalize_subagent(session_id, update)
     if name in label_names:
         return normalize_label(session_id, name, update)
+    if name in plan_names:
+        return normalize_plan(session_id, name, update)
     return False
 
 
@@ -333,10 +423,22 @@ def normalize(line):
     for model in listed if isinstance(listed, list) else []:
         if isinstance(model, dict):
             models[model.get("modelId")] = model.get("name")
+    if isinstance(message.get("result"), dict):
+        settle(message["result"].get("sessionId"))  # an opened chat has told all its turns
+    if isinstance(message.get("result"), dict) and message["result"].get("stopReason"):
+        # The answer to a prompt does not name its session: with several workers, a turn ends on a reply.
+        for ended in [key for key, worker in workers.items() if len(workers) == 1 or worker["spoke"]]:
+            settle(ended)
+    if kind == "user_message_chunk":
+        settle(session_id)  # a chat that is opened again tells its turns apart by their prompts
+    note = None
     if kind == "agent_message_chunk":
-        changed = normalize_reply(params.get("sessionId"), update)
+        route(session_id, kind, update)
+        changed = normalize_reply(session_id, update)
+    elif kind == "agent_thought_chunk":
+        changed = False
     elif kind in ("tool_call", "tool_call_update"):
-        call, note = update.get("toolCallId"), None
+        call = update.get("toolCallId")
         if update.get("status") == "completed" and isinstance(session_id, str) and isinstance(call, str):
             note = shortened(session_id, "*-" + glob.escape(call))
         changed = normalize_update(session_id, update)
@@ -345,10 +447,14 @@ def normalize(line):
             args = update.get("rawInput")
             if update.get("name") == "run_command" and isinstance(args, dict) and args.get("toolSummary"):
                 args["toolSummary"] += " %s %s" % (note["title"][0], note["saved"])
-            message = json.dumps(message).encode() + b"\n"
-            return message + packed(session_id, notice(note))
+            changed = True
     else:
         return line
+    shown_in = session_id if kind == "agent_message_chunk" or changed is None else route(session_id, kind, update)
+    if shown_in != session_id:
+        params["sessionId"], changed = shown_in, True
+    if note and changed:
+        return json.dumps(message).encode() + b"\n" + packed(shown_in, notice(note))
     return b"" if changed is None else json.dumps(message).encode() + b"\n" if changed else line
 
 
@@ -360,23 +466,27 @@ def announce(message):
             descriptor = entry.get("subagentDescriptor")
             known = (role(entry), descriptor.get("typeName") if isinstance(descriptor, dict) else None)
     title, kind = known or (prompt.strip().split("\n", 1)[0][:60] or "Subagent", None)
+    owners.add(child)
+    reported.add((parent, prompt))
+    introduce(parent, child, title, prompt, message.get("id", child))
+    children.append({
+        "id": child, "parent": parent, "offset": 0, "partial": b"", "calls": [], "stop": None, "sent": "",
+        "model": None, "input": {"name": sessions[child][1], "prompt": prompt, "subagent_type": kind},
+    })
+
+
+def introduce(parent, child, title, prompt, message_id):
     # Tern opens a subagent by its name, so no two share one, nor take a name Tern keeps or cannot hold.
     base = title = title.replace(">", ".")
     taken, count = {"Main", "done"} | {name for _, name in sessions.values()}, 1
     while title in taken:
         count += 1
         title = "%s (%d)" % (base, count)
-    owners.add(child)
     sessions[child] = (parent, title)
-    reported.add((parent, prompt))
-    children.append({
-        "id": child, "parent": parent, "offset": 0, "partial": b"", "calls": [], "stop": None, "sent": "",
-        "model": None, "input": {"name": title, "prompt": prompt, "subagent_type": kind},
-    })
     emit(parent, {"sessionUpdate": "subagent_update", "sessionId": child, "title": title})
     emit(child, {
         "sessionUpdate": "session_message",
-        "messageId": message.get("id", child),
+        "messageId": message_id,
         "senderSessionId": parent,
         "recipientSessionId": child,
         "content": [text(prompt)],

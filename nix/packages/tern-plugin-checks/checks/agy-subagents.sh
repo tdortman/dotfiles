@@ -3,7 +3,8 @@
 # keeps off the wire about its subagents: the model each runs on, that a killed one has
 # stopped, what a call that lists or kills them did, and the ones a session had before this
 # chat; and that a click on the id a reply names a subagent by opens that subagent, which
-# takes the acp-concise plugin. Also that a result agy-spotlight shortened says so.
+# takes the acp-concise plugin. Also that a result agy-spotlight shortened says so, and that
+# the worker an Orchestrator hands its plan to in the same chat shows as a subagent too.
 #
 # Usage: agy-subagents.sh TERN PLUGINS SHIM
 set -euo pipefail
@@ -36,6 +37,14 @@ ctl ready >/dev/null
 ctl run "\"$tern acp agy-shim --prompt go\"" >/dev/null
 
 wait_for "the turn did not end" "main" said "Killed the Sleeper."
+
+# The worker has its model, its report and its own steps; the chat keeps those of the planner.
+wait_for "the worker does not show the model it runs on" "main" said "Gemini Nova"
+wait_for "the worker does not show what it reported" "main" said "Moved. **All tests pass.**"
+said "Review it" || fail "the planner's own step is not in the chat"
+if said "Move the parser" || said "exit_plan_mode"; then
+  fail "the worker's steps or the handover show in the chat"
+fi
 
 # A result Spotlight shortened: its folded line has what that saved, the opened call the line under it, and that
 # line the chart while the pointer is on it.
