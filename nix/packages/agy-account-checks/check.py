@@ -869,6 +869,12 @@ def shortens_long_tool_output():
         got
     )
 
+    # The log of a background command is output as well, but the lines of it that a cut names are given whole.
+    log = {"Path": "/x/brain/chat-1/.system_generated/tasks/task-9.log"}
+    shown = f"Showing lines 1-200 of 200\n{body}"
+    assert hook("read_file", log, shown)[1]["path"] == log["Path"]
+    assert hook("read_file", log | {"StartLine": 5}, shown) == (None, None)
+
     # Short output, instructions and what a cut hid are not even asked about.
     for name, args, result in (
         ("run_command", {"CommandLine": "ls"}, "a\nb"),

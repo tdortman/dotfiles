@@ -294,6 +294,7 @@ function change(bytes: Buffer, path: number[], replace: (value: Buffer, nth: num
 const USER = 14;
 const REPLY = 15;
 const SUMMARY = 23;
+const NOTICE = 101;
 const TOOL = 132;
 const ASKED = [19, 2];
 const SAID = [
@@ -304,6 +305,11 @@ const CALL = [20, 7];
 /** The call a tool step answers: its id, name and arguments are fields 1 to 3, as in {@link CALL}. */
 const ANSWERED = [5, 4];
 const RESULT = [140, 2, 1];
+/** What the model gets of a notice, such as that a background command ended, with what it printed. */
+const NOTE = [114, 1];
+const ENDED = /^\[Message\] .* sender=\S+\/task-\d+ .*finished with result:\n/;
+// As omp has its model told of such a command: it cuts what stands between these.
+const NOTICED = ["<system-notice>\n", "\n</system-notice>"];
 
 /** A call under the name and arguments by which omp knows reads that a later one replaces, and skills. */
 function known(name: string, args: Record<string, any>): { name: string; arguments: Record<string, unknown> } {
@@ -354,8 +360,13 @@ function stored(db: Database) {
 			const toolName = known(name, JSON.parse(args || "{}")).name;
 			said = { role: "toolResult", toolCallId: id, toolName, isError: false };
 			said.content = [{ type: "text", text: text(RESULT) }];
+		} else if (row.step_type === NOTICE && ENDED.test(text(NOTE))) {
+			const [ended] = ENDED.exec(text(NOTE))!;
+			const printed = ended + NOTICED.join(text(NOTE).slice(ended.length));
+			said = { type: "custom_message", customType: "async-result", content: [{ type: "text", text: printed }] };
 		} else continue;
-		const entry = { type: "message", id: String(row.idx), parentId: null, timestamp: "", message: said };
+		const id = { id: String(row.idx), parentId: null, timestamp: "" };
+		const entry = said.role ? { type: "message", ...id, message: said } : { ...id, ...said };
 		entries.push(entry);
 		steps.set(row.idx, { payload, entry: structuredClone(entry), calls });
 	}
@@ -372,8 +383,9 @@ async function check({ check: conversation }: { check: string }) {
 	const db = open(conversation, { readonly: true });
 	try {
 		const { entries } = stored(db);
-		const calls = entries.flatMap(({ message }) => message.content.map((block: any) => block.type === "toolCall" && block.id));
-		const known = entries.some(({ message }) => message.role === "toolResult" && calls.includes(message.toolCallId));
+		const said = entries.flatMap((entry) => entry.message ?? []);
+		const calls = said.flatMap(({ content }) => content.map((block: Block) => block.type === "toolCall" && block.id));
+		const known = said.some(({ role, toolCallId }) => role === "toolResult" && calls.includes(toolCallId));
 		if (!known) throw new Error("no result of a tool is where it used to be");
 		// The hook agy-spotlight reads it there.
 		if (!/"input_tokens":\s*\d/.test(readFileSync(log, "utf8"))) throw new Error("its log does not tell the size of a chat");
@@ -419,7 +431,7 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 		writeFileSync(copy, regions.join("\n"));
 		omp.applyShakeRegions(plan.items);
 
-		const cut = new Map(entries.map((entry) => [Number(entry.id), entry.message]));
+		const cut = new Map(entries.map((entry) => [Number(entry.id), entry.message ?? entry]));
 		const link = (text: string) => Buffer.from(text.replaceAll("local://0.log", copy));
 		const said = (from: any) => from.content.find((block: any) => block.type === "text")?.text ?? "";
 		const emptied = new Set<string>();
@@ -433,7 +445,7 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 		db.transaction(() => {
 			for (const [idx, { payload, entry, calls }] of steps) {
 				const now = cut.get(idx);
-				const changed = said(now) !== said(entry.message);
+				const changed = said(now) !== said(entry.message ?? entry);
 				let bytes = payload;
 				if (now.role === "toolResult") {
 					if (changed) bytes = change(bytes, RESULT, () => link(said(now)));
@@ -441,7 +453,10 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 				} else if (now.role === "assistant") {
 					if (changed) for (const path of SAID) bytes = change(bytes, path, () => link(said(now)));
 					bytes = change(bytes, [...CALL, 3], (args, nth) => (emptied.has(calls[nth]) ? Buffer.from("{}") : args));
-				} else if (changed) bytes = change(bytes, ASKED, () => link(said(now)));
+				} else if (changed) {
+					const text = NOTICED.reduce((left, mark) => left.replace(mark, ""), said(now));
+					bytes = change(bytes, now.role ? ASKED : NOTE, () => link(text));
+				}
 				if (!bytes.equals(payload)) update.run(bytes, idx);
 			}
 		})();

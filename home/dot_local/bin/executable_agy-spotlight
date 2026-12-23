@@ -28,6 +28,8 @@ TRUNCATED = re.compile(
 )
 # Instructions are followed as written, and what agy keeps of a chat is read to get back what was hidden.
 WHOLE = re.compile(r"/(?:skills|rules)/|/\.system_generated/|/antigravity-cli/brain/")
+# What a background command printed is no such text, until lines of it are asked for.
+TASK_LOG = re.compile(r"/\.system_generated/tasks/[^/]+\.log$")
 # Nothing shorter is ever cut, so it is not worth asking.
 SHORT = 1500
 
@@ -102,9 +104,10 @@ def notice(shaped: dict) -> dict[str, str]:
 def shorten(call: dict, result: str, step: Path) -> str | None:
     """The shortened result of a tool call, or None to leave it whole. `step` is the folder agy keeps for the call."""
     name, args = call["name"], call.get("args") or {}
-    if len(result) < SHORT or WHOLE.search(
-        args.get("CommandLine") or args.get("Path") or ""
-    ):
+    asked = args.get("CommandLine") or args.get("Path") or ""
+    part = args.get("StartLine") or args.get("EndLine")
+    log = name == "read_file" and not part and TASK_LOG.search(asked)
+    if len(result) < SHORT or (WHOLE.search(asked) and not log):
         return None
     head, copy = "", step / "spotlight.txt"
     request = {
