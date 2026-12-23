@@ -277,14 +277,16 @@ function values(bytes: Buffer, [first, ...rest]: number[]): Buffer[] {
 	return found.flatMap(([, , value]) => (rest.length ? values(value, rest) : [value]));
 }
 
-/** The message with each value at a path replaced; `change` gets the value and which one at the path it is. */
-function change(bytes: Buffer, path: number[], replace: (value: Buffer, nth: number) => Buffer): Buffer {
+/** The message with each value at a path replaced; `replace` gets the value and which one at the path it is, and leaves
+ * the field out by returning nothing. */
+function change(bytes: Buffer, path: number[], replace: (value: Buffer, nth: number) => Buffer | undefined): Buffer {
 	let nth = 0;
 	const walk = (part: Buffer, [first, ...rest]: number[]): Buffer =>
 		message(
-			fields(part).map(([number, wire, value]) => {
-				if (number !== first || wire !== 2) return [number, wire, value];
-				return [number, wire, rest.length ? walk(value, rest) : replace(value, nth++)];
+			fields(part).flatMap(([number, wire, value]): Field[] => {
+				if (number !== first || wire !== 2) return [[number, wire, value]];
+				const now = rest.length ? walk(value, rest) : replace(value, nth++);
+				return now ? [[number, wire, now]] : [];
 			}),
 		);
 	return walk(bytes, path);
@@ -305,8 +307,16 @@ const CALL = [20, 7];
 /** The call a tool step answers: its id, name and arguments are fields 1 to 3, as in {@link CALL}. */
 const ANSWERED = [5, 4];
 const RESULT = [140, 2, 1];
+/** The model's thoughts, encrypted, on its calls and on its text. Google gets them back with every request. */
+const THOUGHTS = [
+	[20, 7, 7],
+	[20, 14],
+];
+/** What a byte of them costs, as measured over chats: about what a byte of text does. */
+const THOUGHT_TOKENS = 0.32;
 /** What the model gets of a notice, such as that a background command ended, with what it printed. */
 const NOTE = [114, 1];
+const PLAN = /^(?:\[plan review\] )?Plan mode is .*\n/;
 const ENDED = /^\[Message\] .* sender=\S+\/task-\d+ .*finished with result:\n/;
 // As omp has its model told of such a command: it cuts what stands between these.
 const NOTICED = ["<system-notice>\n", "\n</system-notice>"];
@@ -337,6 +347,9 @@ function stored(db: Database) {
 	const sent = rows.slice(Math.max(0, rows.findLastIndex((row) => row.step_type === SUMMARY)));
 	const entries: any[] = [];
 	const steps = new Map<number, { payload: Buffer; entry: any; calls: string[] }>();
+	const noted = (row: Row) => values(Buffer.from(row.step_payload ?? []), NOTE).map(String).join("\n");
+	// The plan that the model is at, or was last, is kept.
+	const plan = sent.findLast((row) => row.step_type === NOTICE && PLAN.test(noted(row)))?.idx;
 	for (const row of sent) {
 		const payload = Buffer.from(row.step_payload ?? []);
 		if (row.step_format !== 0 || !message(fields(payload)).equals(payload)) {
@@ -360,9 +373,9 @@ function stored(db: Database) {
 			const toolName = known(name, JSON.parse(args || "{}")).name;
 			said = { role: "toolResult", toolCallId: id, toolName, isError: false };
 			said.content = [{ type: "text", text: text(RESULT) }];
-		} else if (row.step_type === NOTICE && ENDED.test(text(NOTE))) {
-			const [ended] = ENDED.exec(text(NOTE))!;
-			const printed = ended + NOTICED.join(text(NOTE).slice(ended.length));
+		} else if (row.step_type === NOTICE && row.idx !== plan && (ENDED.test(text(NOTE)) || PLAN.test(text(NOTE)))) {
+			const [head] = (ENDED.exec(text(NOTE)) ?? PLAN.exec(text(NOTE)))!;
+			const printed = head + NOTICED.join(text(NOTE).slice(head.length));
 			said = { type: "custom_message", customType: "async-result", content: [{ type: "text", text: printed }] };
 		} else continue;
 		const id = { id: String(row.idx), parentId: null, timestamp: "" };
@@ -414,8 +427,18 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 			{ ...omp.AGGRESSIVE_SHAKE_CONFIG, targetTokens: target },
 			{ client: omp.client, query, thinking: omp.thinking(), artifactId: "0" },
 		);
+		// omp cuts old thoughts first and leaves the newest part of a chat alone.
+		let thoughts = 0;
+		let kept = 0;
+		let stale = Number.POSITIVE_INFINITY;
+		for (const [idx, { payload }] of [...steps].reverse()) {
+			for (const path of THOUGHTS) for (const value of values(payload, path)) thoughts += value.length * THOUGHT_TOKENS;
+			if (thoughts <= omp.AGGRESSIVE_SHAKE_CONFIG.protectTokens) [kept, stale] = [thoughts, idx];
+		}
+		const before = Math.round(plan.tokensBefore + thoughts);
+		const after = Math.round(plan.tokensAfter + kept);
 		// A chat that stays about as long would be trimmed again at once.
-		if (plan.tokensAfter > plan.tokensBefore * 0.8) throw new Error("too little of the chat can be cut");
+		if (after > before * 0.8) throw new Error("too little of the chat can be cut");
 
 		const next = rows[rows.length - 1].idx + 1;
 		const folder = join(generated(conversation), "spotlight");
@@ -432,7 +455,14 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 		omp.applyShakeRegions(plan.items);
 
 		const cut = new Map(entries.map((entry) => [Number(entry.id), entry.message ?? entry]));
-		const link = (text: string) => Buffer.from(text.replaceAll("local://0.log", copy));
+		// What was cut names the file that has it, hundreds of times in a long chat: only the first time with its folder.
+		let named = false;
+		const link = (text: string) =>
+			text.replaceAll("local://0.log", copy).replace(/(recover: )(?:\/\S*\/)?(trimmed-\d+\.txt)/g, (_, before, file) => {
+				const path = named ? file : join(folder, file);
+				named = true;
+				return before + path;
+			});
 		const said = (from: any) => from.content.find((block: any) => block.type === "text")?.text ?? "";
 		const emptied = new Set<string>();
 		for (const now of cut.values()) {
@@ -445,24 +475,27 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 		db.transaction(() => {
 			for (const [idx, { payload, entry, calls }] of steps) {
 				const now = cut.get(idx);
-				const changed = said(now) !== said(entry.message ?? entry);
+				const was = said(entry.message ?? entry);
+				const text = link(said(now));
+				const changed = text !== was;
 				let bytes = payload;
 				if (now.role === "toolResult") {
-					if (changed) bytes = change(bytes, RESULT, () => link(said(now)));
+					if (changed) bytes = change(bytes, RESULT, () => Buffer.from(text));
 					if (emptied.has(now.toolCallId)) bytes = change(bytes, [...ANSWERED, 3], () => Buffer.from("{}"));
 				} else if (now.role === "assistant") {
-					if (changed) for (const path of SAID) bytes = change(bytes, path, () => link(said(now)));
+					if (changed) for (const path of SAID) bytes = change(bytes, path, () => Buffer.from(text));
 					bytes = change(bytes, [...CALL, 3], (args, nth) => (emptied.has(calls[nth]) ? Buffer.from("{}") : args));
 				} else if (changed) {
-					const text = NOTICED.reduce((left, mark) => left.replace(mark, ""), said(now));
-					bytes = change(bytes, now.role ? ASKED : NOTE, () => link(text));
+					const plain = NOTICED.reduce((left, mark) => left.replace(mark, ""), text);
+					bytes = change(bytes, now.role ? ASKED : NOTE, () => Buffer.from(plain));
 				}
+				if (idx < stale) for (const path of THOUGHTS) bytes = change(bytes, path, () => undefined);
 				if (!bytes.equals(payload)) update.run(bytes, idx);
 			}
 		})();
 		writeFileSync(trimmedFile(conversation), JSON.stringify({ step: next }));
 		conversations.delete(conversation);
-		return { before: plan.tokensBefore, after: plan.tokensAfter, ranked: ranking.usedSpotlight };
+		return { before, after, ranked: ranking.usedSpotlight };
 	} finally {
 		db.close();
 	}
