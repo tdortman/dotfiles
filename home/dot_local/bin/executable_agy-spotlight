@@ -92,11 +92,8 @@ def notice(shaped: dict) -> dict[str, str]:
     for letter, says in {"a": "by score", "f": "folded", "r": "seen before"}.items():
         facts += [f"{why.count(letter)} {says}"] if letter in why else []
     facts += [f"{len(hot)} cut though hot"] if hot else []
-    tokens = f"~{compact(saved)}"
     return {
-        "saved": tokens,
-        # omp's star, and its shooting star.
-        "title": f"{chr(0xF1742 if saved > 10000 else 0xF005)} spotlight: saved {tokens} toks",
+        "saved": f"~{compact(saved)}",
         "description": f'```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 40" width="{width}" '
         f'height="40">{drawn}</svg>\n```\n\n{" · ".join(facts)}',
     }
@@ -150,7 +147,7 @@ def shorten(call: dict, result: str, step: Path) -> str | None:
     if shaped.get("copy") is not None:
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_text(shaped["copy"])
-    # tern-agy-acp shows this under the call.
+    # tern-agy-acp has the plugin acp-concise show this on the call.
     if shaped["saved"] > 0 and shaped["why"]:
         notes = step.parent.parent / "spotlight"
         notes.mkdir(parents=True, exist_ok=True)
@@ -238,7 +235,7 @@ def complain(call: dict, step: Path, what: str, error: Exception) -> None:
     }[what]
     told = {
         "saved": "failed",
-        "title": f"{chr(0xF005)} {title}",
+        "title": title,
         "description": f"{error!r}. Opening the chat again may help. If not, an agent can fix the scripts in "
         "~/.local/share/agy-spotlight or ~/.local/bin/agy-spotlight.",
     }

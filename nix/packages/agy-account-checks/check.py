@@ -771,9 +771,7 @@ def shortens_long_tool_output():
     # What it saved is left for tern-agy-acp, under the call's id.
     (told,) = (artifacts / ".system_generated/spotlight").glob("7-*.json")
     told = json.loads(told.read_text())
-    assert told["saved"] == "~1.5K" and told["title"].endswith(
-        "spotlight: saved ~1.5K toks"
-    ), told
+    assert told["saved"] == "~1.5K", told
     assert "kept 1 of 200 lines · 1 by score · 1 folded · " in told["description"], told
 
     # Output that agy itself cut is shortened from the file it left.
@@ -816,7 +814,7 @@ def shortens_long_tool_output():
         assert whole == (args is fail), step
     notes = (artifacts / ".system_generated/spotlight").glob("2?-*.json")
     failed = [
-        n.name[:2] for n in notes if "failed" in json.loads(n.read_text())["title"]
+        n.name[:2] for n in notes if json.loads(n.read_text())["saved"] == "failed"
     ]
     assert sorted(failed) == ["21", "24"], failed
     client.close()

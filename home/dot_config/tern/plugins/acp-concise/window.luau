@@ -111,168 +111,170 @@ tern.css("subagents", [[
 }
 ]])
 
+-- A call whose result Spotlight shortened ends in a star and the tokens saved, and the header of its run has their
+-- sum. The lines and headers of every chat have omp's elements for these, which stay hidden for other agents: a rule
+-- that gives one its words shows it. omp's star has the accent of omp's theme.
 tern.css("spotlight", [[
-/*
- * The call tern-agy-acp puts in one whose result Spotlight shortened is the only Skill with a drawing. It reads as
- * omp's line does: what it saved, and on hover a card with the chart of the lines and what was kept.
- */
-.sf-main:not([data-app="omp"]) .sf-tool .sf-tool[data-role="omp.tool.skill"]:has(.sfig) {
-  position: relative;
-  overflow: visible;
-  width: max-content;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: none;
-  box-shadow: none;
+.sf-main:not([data-app="omp"]) {
+  :is(.sf-work-row, .sf-work-head) > .sf-work-spot {
+    position: relative;
+    font-weight: 500;
+    color: #e95378;
 
-  &:hover {
-    z-index: 5;
-    background: rgb(from var(--sf-c-accent) r g b / 12%);
+    > .sf-work-spot-icon {
+      font-weight: 400;
+
+      &::before {
+        content: var(--spot-star);
+        display: inline-block;
+        min-width: 1.2em;
+        padding: 0 0.1em;
+        font-size: 1.1em;
+        line-height: 1;
+        text-align: center;
+        animation: omp-spotlight-twinkle 4s ease-in-out infinite;
+      }
+    }
+
+    > .sf-work-spot-count::before {
+      content: var(--spot-saved);
+    }
   }
 
-  /* A click would fold the chart away. */
-  > .sf-tool-head {
-    pointer-events: none;
-    min-height: 0;
-    margin: 0;
+  /* The numbers differ in length, and the stars line up. */
+  .sf-work-row > .sf-work-spot > .sf-work-spot-count {
+    min-width: 32px;
+  }
+
+  .sf-work-row > .sf-work-spot:hover {
+    background: rgb(233 83 120 / 12%);
+
+    /* omp's card: the chart of the lines, and what was kept. */
+    &::before {
+      content: var(--spot-says);
+      position: absolute;
+      z-index: 9;
+      top: calc(100% + 4px);
+      right: 0;
+      box-sizing: border-box;
+      width: max-content;
+      min-width: var(--spot-width);
+      padding: 58px 12px 10px;
+      border-radius: 10px;
+      background: var(--bg-4) var(--spot-chart) 12px 10px no-repeat;
+      box-shadow:
+        0 0 0 1px var(--l2),
+        0 12px 32px -12px rgb(0 0 0 / 50%);
+      font: 400 12px/16px var(--sans);
+      white-space: nowrap;
+      color: var(--t3);
+      pointer-events: none;
+    }
+  }
+
+  /* The preview of a subagent has its calls as cards. */
+  .sf-tool:not(.sf-work) > .sf-tool-head::after {
+    content: var(--spot-text);
+    flex: none;
     padding: 0 6px;
-
-    > :not(.sf-tool-line),
-    .sf-tool-title,
-    .sf-tool-sp {
-      display: none;
-    }
-
-    .sf-tool-line {
-      padding: 0;
-    }
-
-    .sf-tool-target {
-      margin: 0;
-      padding: 0;
-      font: 500 12px/18px var(--sans);
-      color: var(--sf-c-accent);
-    }
-  }
-
-  > .sf-tool-body {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    visibility: hidden;
-    pointer-events: none;
-    width: max-content;
-    max-width: 520px;
-    margin: 4px 0 0;
-    padding: 10px 12px;
-    border: 0;
-    border-radius: 10px;
-    background: var(--bg-4);
-    box-shadow:
-      0 0 0 1px var(--l2),
-      0 12px 32px -12px rgb(0 0 0 / 50%);
-
-    /* The conversation line. */
-    &::before,
-    &::after {
-      content: none;
-    }
-  }
-
-  &:hover > .sf-tool-body {
-    visibility: visible;
-  }
-
-  .sf-md,
-  .md {
-    margin: 0;
-    padding: 0;
-  }
-
-  .sfig,
-  .sfig-body {
-    margin: 0 !important;
-    padding: 0 !important;
-    border: 0 !important;
-    background: none !important;
-    box-shadow: none !important;
-  }
-
-  .mfig-head {
-    display: none;
-  }
-
-  .md > p {
-    margin: 6px 0 0;
-    font: 400 12px/16px var(--sans);
-    color: var(--t3);
+    font: 500 12px/18px var(--sans);
+    color: #e95378;
   }
 }
 ]])
 
--- As in omp, a folded call Spotlight saved on ends in a star and the tokens, and the header of its run has their sum.
--- The page has nothing of a call inside a folded one, so tern-agy-acp leaves the numbers in this folder.
-local stars = (tern.getenv("HOME") or "") .. "/.cache/tern-agy-acp"
+-- tern-agy-acp leaves in this folder what Spotlight saved in each open chat.
+local stars = (tern.getenv("HOME") or "") .. "/.cache/agy-stars"
+-- A drawing in a style sheet cannot use the theme's variables: these are the colours of omp's theme.
+local inks = {
+	accent = "%2325b0bc",
+	c3 = "%23b877db",
+	error = "%23f43e5c",
+	fg = "%23d5d8da",
+	muted = "%23707275",
+	success = "%2327d797",
+}
 
-local function star(selector: string, saved: number, rest: string): string
+-- What the elements of the stylesheet above say, for a call or a run.
+local function words(saved: number): string
 	-- omp's star, and its shooting star.
 	local icon = if saved > 10000 then "\\f1742" else "\\f005"
 	local tokens = if saved >= 1000 then string.gsub(string.format("%.1fk", saved / 1000), "%.0k", "k") else tostring(saved)
-	return `{selector} \{ content: "{icon}  {tokens}"; white-space: pre; flex: none; padding: 0 6px; font: 500 12px/18px var(--sans); color: var(--sf-c-accent); {rest} }\n`
+	return `--spot-star: "{icon}"; --spot-saved: "{tokens}"; --spot-text: "{icon}  {tokens}";`
 end
 
-local seen = ""
+local function shows(place: string): string
+	return `{place} > .sf-work-spot, {place} > .sf-work-spot > .sf-work-spot-icon \{ display: flex !important; }\n`
+end
 
-local function show_stars()
+-- A folded call follows its line and that the header, among what else the chat has.
+local function star_call(id: string, saved: number, note: string): string
+	local call = `[data-id$="{id}"]`
+	local line = `.sf-work-line:not(.sf-work-more):has(~ {call}):not(:has(~ :is(.sf-work-line, .sf-work-head) ~ {call})) > .sf-work-row`
+	local chart = string.match(note, "<svg.-</svg>") or ""
+	local width = (tonumber(string.match(chart, 'width="(%d+)"')) or 0) + 24
+	chart = string.gsub(string.gsub(chart, "var%(%-%-(%w+)%)", inks), '"', "'")
+	chart = string.gsub(string.gsub(chart, "<", "%%3C"), ">", "%%3E")
+	local says = string.gsub(string.match(note, "```\n\n(.*)$") or "", '["\\\n]', " ")
+	return `{line}, .sf-tool{call} \{ {words(saved)} --spot-says: "{says}"; --spot-width: {width}px; --spot-chart: url("data:image/svg+xml,{chart}"); }\n{shows(line)}`
+end
+
+local function star_run(id: string, saved: number): string
+	local call = `[data-id$="{id}"]`
+	local head = `.sf-work-head:has(~ {call}):not(:has(~ .sf-work-head ~ {call}))`
+	return `{head} \{ {words(saved)} }\n{shows(head)}`
+end
+
+local seen = "" -- the names of the files that were read
+local starred = {} -- the calls that have their star
+local sheets = 0
+
+-- Whether more is to be done at once.
+local function show_stars(): boolean
 	local ok, names = pcall(tern.fs.list, stars)
 	names = if ok then names else {}
 	local now = table.concat(names, " ")
 	if now == seen then
-		return
+		return false
 	end
-	local css = {}
+	local calls, runs = {}, {}
 	for _, name in names do
 		if string.sub(name, -5) == ".json" then
 			local read, text = pcall(tern.fs.read, stars .. "/" .. name)
 			if not read then
-				return -- replaced since: the next look has its successor
+				return true -- replaced since
 			end
 			local told = tern.json.decode(text)
-			-- A folded call follows its line and that the header, among what else the chat has.
-			for id, saved in told.calls do
-				local call = `[data-id$="{id}"]`
-				table.insert(
-					css,
-					star(
-						`.sf-work-line:not(.sf-work-more):has(~ {call}):not(:has(~ :is(.sf-work-line, .sf-work-head) ~ {call})) > .sf-work-row::after`,
-						saved,
-						"box-sizing: border-box; width: 60px; margin-left: auto;"
-					)
-				)
+			for id, call in told.calls do
+				if not starred[id] then
+					-- A chat that is opened again has hundreds, more than Tern gives a plugin time for in one go.
+					if #calls == 20 then
+						break
+					end
+					local kept, note = pcall(tern.fs.read, call[2])
+					starred[id] = true
+					table.insert(calls, star_call(id, call[1], if kept then tern.json.decode(note).description else ""))
+				end
 			end
 			for id, saved in told.runs do
-				local call = `[data-id$="{id}"]`
-				table.insert(
-					css,
-					star(
-						`.sf-work-head:has(~ {call}):not(:has(~ .sf-work-head ~ {call})) > .sf-work-label::after`,
-						saved,
-						"margin-left: 6px;"
-					)
-				)
+				table.insert(runs, star_run(id, saved))
 			end
 		end
 	end
+	if #calls > 0 then
+		sheets += 1
+		tern.css("stars-" .. sheets, table.concat(calls))
+	end
+	if #calls == 20 then
+		return true
+	end
+	tern.css("runs", table.concat(runs))
 	seen = now
-	tern.css("stars", table.concat(css))
+	return false
 end
 
 local function watch_stars()
-	show_stars()
-	tern.timer(1000, watch_stars)
+	tern.timer(if show_stars() then 20 else 1000, watch_stars)
 end
 
 watch_stars()

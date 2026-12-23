@@ -121,19 +121,18 @@ def kill(conversation, role):
     summaries.commit()
 
 
-def shortened():
+def shortened(first, words):
     # Two calls at once, of which the later ends first, and what the hook agy-spotlight leaves for their results.
     notes = generated(SESSION) / "spotlight"
     notes.mkdir(parents=True, exist_ok=True)
-    chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40" width="400" height="40"><path d="M0 0h2v40h-2z"/></svg>'
+    chart = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 40" width="400" height="40"><path fill="var(--error)" d="M0 0h400v40h-400z"/></svg>'
     bodies = []
     for number, saved, summary in (
-        (0, "~2.2K", "Find self"),
-        (9, "~1.1K", "Find other"),
+        (first, "~2.2K", words + " self"),
+        (first + 1, "~1.1K", words + " other"),
     ):
         note = {
             "saved": saved,
-            "title": f"\uf005 spotlight: saved {saved} toks",
             "description": f"```svg\n{chart}\n```\n\nkept 28 of 164 lines",
         }
         (notes / f"2-call_{number}.json").write_text(json.dumps(note))
@@ -150,6 +149,18 @@ def shortened():
         update({"sessionUpdate": "tool_call", "status": "in_progress", **bodies[-1]})
     for body in reversed(bodies):
         update({"sessionUpdate": "tool_call_update", "status": "completed", **body})
+
+
+def failed():
+    # What the hook leaves when it could not shorten a result.
+    note = {
+        "saved": "failed",
+        "title": "spotlight: failed, results stay whole",
+        "description": "no ranking",
+    }
+    notes = generated(SESSION) / "spotlight"
+    (notes / "2-call_40.json").write_text(json.dumps(note))
+    call(40, "run_command", {"CommandLine": "make", "toolSummary": "Build it"})
 
 
 def said(kind, words):
@@ -187,6 +198,10 @@ def orchestrate():
     runs("gemini-flash-worker-agy")
     said("agent_thought_chunk", "Moving it")
     call(12, "run_command", {"CommandLine": "mv", "toolSummary": "Move the parser"})
+    steps = {"Port it": "done", "Test it": "in_progress", "Ship it": "pending"}
+    listed = [{"title": title, "status": status} for title, status in steps.items()]
+    call(15, "update_steps", {"steps": listed})
+    shortened(20, "Seek")
     call(13, "enter_plan_mode", {"reason": "Moved. **All tests pass.**"})
     runs("gemini-pro-orchestrator-neon")
     call(14, "run_command", {"CommandLine": "git diff", "toolSummary": "Review it"})
@@ -195,7 +210,8 @@ def orchestrate():
 
 def turn():
     orchestrate()
-    shortened()
+    shortened(30, "Find")
+    failed()
     update(
         {
             "sessionUpdate": "agent_message_chunk",

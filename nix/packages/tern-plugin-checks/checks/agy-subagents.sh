@@ -45,66 +45,53 @@ wait_for "the turn did not end" "main" said "Killed the Sleeper."
 wait_for "the worker does not show its model and level" "main" said "Gemini Nova (XHigh)"
 wait_for "the worker does not show what it reported" "main" said "Moved. **All tests pass.**"
 said "Review it" || fail "the planner's own step is not in the chat"
-if said "Move the parser" || said "exit_plan_mode"; then
+if said "Move the parser" || said "Seek self" || said "exit_plan_mode"; then
   fail "the worker's steps or the handover show in the chat"
 fi
 
-# Results Spotlight shortened, of two calls at once: the folded line of each ends in a star, their header has one for
-# their sum, and an opened call has the line under it, with the chart while the pointer is on it.
-# row SUMMARY: the box of the folded line of the call.
-row() {
+# Results Spotlight shortened, of two calls at once: the folded line of each ends in omp's star, their header has one
+# for their sum, and the pointer on the star of a call shows the chart of its lines.
+# top TEXT: where the folded line of the call starts.
+top() {
   ctl tree .sf-work-row | jq --raw-output --arg text "$1" \
-    'first(.. | objects | select((.text? // "" | startswith($text)) and .rect?) | .rect) | map(round) | join(" ")'
+    'first(.. | objects | select((.text? // "" | startswith($text)) and .rect?) | .rect[1] | round)'
 }
-# inks PICTURE LEFT TOP WIDTH HEIGHT: the colours in that box of a screenshot, which is twice the size, the most
-# frequent first.
-inks() {
-  magick "$1" -crop "$(($4 * 2))x$(($5 * 2))+$(($2 * 2))+$(($3 * 2))" +repage -format %c histogram:info:- |
-    sort --numeric-sort --reverse | grep --only-matching --extended-regexp '#[0-9A-F]{6}'
+# starred SUMMARY: the box of the star on the line of the call.
+starred() {
+  local line
+  line=$(top "$1")
+  boxes ".sf-work-row > .sf-work-spot" | awk -v top="$line" 'top != "" && $2 >= top && $2 < top + 26' | grep .
 }
-# ends SUMMARY: the colours at the end of the line of the call; one that ends in nothing has a single one.
-ends() {
+# charted: a screenshot has the drawing of the fake chart, in the red of omp's theme.
+charted() {
+  magick "$(ctl shot "$name" | jq --raw-output .png)" -format %c histogram:info:- | grep --quiet "#F43E5C"
+}
+# breakdown SUMMARY: the chart shows with the pointer on the star, and not with it on the rest of the line.
+breakdown() {
   local left top width height
-  read -r left top width height < <(row "$1")
-  inks "$(ctl shot "$name" | jq --raw-output .png)" $((left + width - 60)) "$top" 60 "$height"
+  read -r left top width height _ < <(starred "$1")
+  ctl move $((left - 200)) $((top + height / 2)) >/dev/null
+  ctl wait 500 >/dev/null
+  if charted; then
+    fail "the chart of $1 shows without the pointer on its star"
+  fi
+  ctl move $((left + width / 2)) $((top + height / 2)) >/dev/null
+  ctl wait 500 >/dev/null
+  charted || fail "the pointer on the star of $1 does not show the chart"
 }
-starred() { [[ $(ends "$1" | wc --lines) -gt 1 ]]; }
 # The rows move while the turn's end settles.
 ctl wait 1000 >/dev/null
-wait_for "the folded lines do not have the stars of what Spotlight saved" ".sf-work-row" starred "Find self"
-starred "Find other" || fail "only one of two calls at once has a star"
-if starred "Review it"; then
+wait_for "the folded lines do not have the stars of what Spotlight saved" ".sf-work-row > .sf-work-spot" starred "Find self" >/dev/null
+starred "Find other" >/dev/null || fail "only one of two calls at once has a star"
+if starred "Review it" >/dev/null; then
   fail "a call Spotlight saved nothing on has a star"
 fi
-ink=$(ends "Find self" | sed --quiet 2p)
-sums=0 picture=$(ctl shot "$name" | jq --raw-output .png)
-while read -r left top width height _; do
-  if ((top > 0)) && inks "$picture" "$left" "$top" "$width" "$height" | grep --quiet "$ink"; then
-    sums=$((sums + 1))
-  fi
-done < <(boxes ".sf-work-head > .sf-work-label")
-[[ $sums == 1 ]] || fail "$sums headers have the star of what a run saved, and not the one of the two calls"
-
-# press SUMMARY: a click on the line of the call.
-press() {
-  local left top height
-  read -r left top _ height < <(row "$1")
-  ctl click $((left + 20)) $((top + height / 2)) >/dev/null
-}
-note='.sf-tool .sf-tool[data-role="omp.tool.skill"]'
-charts() { [[ $(shown "$note > .sf-tool-body svg") == "$1" ]]; }
-saving() { [[ $(ctl tree "$note" | jq --raw-output '[.nodes[].text | capture("saved (?<it>~[0-9.]+K)").it] | join(" ")') == "$1" ]]; }
-press "Find self"
-wait_for "the opened call does not have what Spotlight saved on it, or has that of the other" "$note" saving "~2.2K"
-press "Find self"
-wait_for "the line of the closed call stays" "$note" saving ""
-press "Find other"
-wait_for "the call that ended first does not have what Spotlight saved on it" "$note" saving "~1.1K"
-ctl hover .sf-editor >/dev/null
-wait_for "the chart of the lines shows without the pointer on the line" "$note" charts 0
-ctl hover "$note" >/dev/null
-wait_for "the pointer on the line does not show the chart of the lines" "$note" charts 1
-press "Find other"
+[[ $(shown ".sf-work-head > .sf-work-spot") == 1 ]] || fail "not just the header of the two calls has a star"
+saved=$(jq --compact-output '[(.calls | map_values(.[0])), .runs]' "$HOME"/.cache/agy-stars/*.json)
+[[ $saved == '[{"call_21":1100,"call_20":2200,"call_31":1100,"call_30":2200},{"call_20":3300,"call_30":3300}]' ]] ||
+  fail "the savings are not those of the calls: $saved"
+breakdown "Find self"
+said "spotlight: failed, results stay whole" || fail "the chat does not say that Spotlight failed"
 
 wait_for "the Sleeper does not show the model it runs on" "main" said "Gemini Carbon (Medium)"
 wait_for "the killed Sleeper does not read as stopped" ".sf-tray-word" said "stopped"
@@ -132,3 +119,15 @@ wait_for "the call that listed the subagents does not list the running Sleeper" 
 # The reply names the Sleeper by the first eight digits of its id.
 click 5c1eeb3d
 wait_for "a click on the id of the Sleeper in the reply does not open what the Sleeper did" "main" said "sleep 600"
+
+# The transcript of the worker folds its calls as the chat does.
+read -r left top < <(ctl tree | jq --raw-output 'first(.. | objects | select(.class? // "" | contains("sf-tray")) | ..
+  | objects | select(.text? == "Worker") | .rect) | "\(.[0] + 5) \(.[1] + 5)"')
+ctl click "$left" "$top" >/dev/null
+wait_for "the folded lines of the worker do not have stars" ".sf-work-row > .sf-work-spot" starred "Seek self" >/dev/null
+starred "Seek other" >/dev/null || fail "only one of two calls at once of the worker has a star"
+said "Todo" || fail "the steps of the worker are not a checklist"
+if said "update_steps" || said "Skill"; then
+  fail "the worker has a call in its raw form"
+fi
+breakdown "Seek self"
