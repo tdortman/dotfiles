@@ -17,7 +17,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|read_file|search_web|call_mcp_tool|mcp_.*",
+        "matcher": "run_command|read_file|edit_file|write_file|search_web|call_mcp_tool|mcp_.*",
         "hooks": [
           { "command": "\"$HOME/.local/bin/agy-spotlight\"", "timeout": 20 }
         ]

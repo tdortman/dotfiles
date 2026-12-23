@@ -6,7 +6,8 @@
 // `agy-account run` starts one and keeps its stdin open. Each connection to the socket carries one JSON request to
 // shorten a result and gets one JSON answer. A line on stdin, which the sandboxed agent cannot reach, asks to trim a
 // chat that no `agy` has open, or to check that one could be; its answer is a line on stdout. Bun fetches the release of omp's package that the running omp was built from, so shaping
-// always matches the installed omp. The state omp keeps per session is kept per conversation here.
+// always matches the installed omp. The state omp keeps per session is kept per conversation here. Another request on
+// the socket asks what is wrong in a file agy edited, which diagnose.ts finds out.
 
 import { Database } from "bun:sqlite";
 import {
@@ -22,8 +23,9 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
 
 type Block = { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: unknown };
 type Message = { role: string; content: Block[]; synthetic?: boolean; toolCallId?: string };
@@ -57,7 +59,7 @@ async function load() {
 	const version = /omp\/(\S+)/.exec(said)?.[1];
 	if (!version) throw new Error(`omp does not tell its version: ${said}`);
 	const part = (name: string) => import(`@oh-my-pi/pi-coding-agent@${version}/${name}`);
-	const [shape, state, context, access, scorer, options, config, compaction] = await Promise.all(
+	const [shape, state, context, access, scorer, options, config, compaction, ledger] = await Promise.all(
 		[
 			"spotlight/shape/shape",
 			"spotlight/shape/state",
@@ -67,6 +69,7 @@ async function load() {
 			"spotlight/settings",
 			"config/settings",
 			"session/compaction/spotlight",
+			"lsp/diagnostics-ledger",
 		].map(part),
 	);
 	const core = await import(`@oh-my-pi/pi-agent-core@${version}`);
@@ -78,6 +81,8 @@ async function load() {
 		...context,
 		...compaction,
 		...core,
+		...ledger,
+		version,
 		client,
 		thinking: () => options.cfgSpotlightThinking.get(settings),
 		enabled: () => options.cfgSpotlightExperimentEnabled.get(settings),
@@ -434,13 +439,75 @@ async function trim({ conversation, target, query }: { conversation: string; tar
 	}
 }
 
+type Found = { messages: string[]; summary: string };
+/** What language servers found for a conversation since it was last told, by file, and what it was told. */
+type Told = { ledger: { reduce(path: string, found: Found): Found }; found: Map<string, Found>; edits: Map<string, number> };
+const told = new Map<string, Told>();
+const waiting = new Map<number, { chat: Told; path: string; done: (error?: string) => void }>();
+let checker: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined;
+
+/** Starts diagnose.ts. `omp` is where the sandbox is, if this machine has one, which need not let it read the file. */
+function startChecker(version: string) {
+	const script = readFileSync(join(import.meta.dir, "diagnose.ts"), "utf8");
+	const child = Bun.spawn(["omp", "-e", script, version], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+	void (async () => {
+		for await (const line of createInterface({ input: Readable.fromWeb(child.stdout as any) })) {
+			const { id, done, result, error } = JSON.parse(line);
+			const edit = waiting.get(id);
+			if (!edit) continue;
+			// Of a file that was edited again meanwhile, nothing found before holds.
+			if (result && edit.chat.edits.get(edit.path) === id) edit.chat.found.set(edit.path, result);
+			if (done) edit.done(error);
+		}
+	})().catch((error) => console.error(`agy-spotlight: ${error}`));
+	child.exited.then((code) => {
+		checker = undefined;
+		for (const edit of waiting.values()) edit.done(`diagnose.ts ended with ${code}`);
+	});
+	return child;
+}
+
+/** What is newly wrong in the files a conversation edited, the one it just edited included. */
+async function diagnose(asked: { conversation: string; edited: string | null; tool: string; subagent: boolean }) {
+	loading ??= load();
+	const omp = await loading;
+	const { conversation, edited } = asked;
+	let chat = told.get(conversation);
+	if (!edited && !chat) return {};
+	if (!chat) {
+		chat = { ledger: new omp.DiagnosticsLedger(), found: new Map(), edits: new Map() } as Told;
+		told.set(conversation, chat);
+	}
+	if (edited && !relative(process.cwd(), edited).startsWith("..")) {
+		const id = waiting.size + 1;
+		const { promise, resolve } = Promise.withResolvers<string | undefined>();
+		waiting.set(id, { chat, path: edited, done: resolve });
+		chat.edits.set(edited, id);
+		chat.found.delete(edited);
+		checker ??= startChecker(omp.version);
+		checker.stdin.write(`${JSON.stringify({ id, path: edited, tool: asked.tool, subagent: asked.subagent })}\n`);
+		checker.stdin.flush();
+		// A server that starts takes longer; what it finds goes with a later result.
+		const error = await Promise.race([promise, Bun.sleep(3000)]);
+		if (error) throw new Error(error);
+	}
+	const parts: string[] = [];
+	for (const [path, found] of chat.found) {
+		const { messages, summary } = chat.ledger.reduce(path, found);
+		if (messages.length) parts.push(`LSP Diagnostics for ${path} (${summary}):\n${messages.join("\n")}`);
+	}
+	chat.found.clear();
+	return parts.length ? { text: parts.join("\n\n") } : {};
+}
+
 const server = createServer({ allowHalfOpen: true }, (socket) => {
 	const chunks: Buffer[] = [];
 	socket.on("error", (error) => console.error(`agy-spotlight: ${error.message}`));
 	socket.on("data", (chunk) => chunks.push(chunk));
 	socket.on("end", async () => {
 		try {
-			socket.end(JSON.stringify(await answer(JSON.parse(Buffer.concat(chunks).toString()))));
+			const asked = JSON.parse(Buffer.concat(chunks).toString());
+			socket.end(JSON.stringify(await ("edited" in asked ? diagnose(asked) : answer(asked))));
 		} catch (error) {
 			console.error(`agy-spotlight: ${error}`);
 			socket.end(JSON.stringify({ error: String(error) }));

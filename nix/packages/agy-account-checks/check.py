@@ -655,6 +655,11 @@ def serve():
     while True:
         client = server.accept()[0]
         got = json.loads(client.makefile("rb").read())
+        if "edited" in got:
+            wrong = {{"text": "LSP Diagnostics for " + got["edited"]}} if got["edited"] and not got["subagent"] else {{}}
+            client.sendall(json.dumps(wrong).encode())
+            client.close()
+            continue
         open({str(asked)!r}, "w").write(json.dumps(got))
         lines = got["text"].split("\\n")
         answer = {{"text": lines[0] + "\\n[cut: " + got["copy"] + "]", "copy": got["text"], "saved": 1500, "kept": 1,
@@ -700,7 +705,7 @@ def shortens_long_tool_output():
         time.sleep(0.05)
     artifacts = home.path / "brain/chat-1"
 
-    def hook(name, args, result, step=1):
+    def hook(name, args, result, step=1, root="chat-1"):
         """What the model gets instead of a result, and what the shaper was asked."""
         asked.unlink(missing_ok=True)
         payload = {
@@ -709,12 +714,20 @@ def shortens_long_tool_output():
             "result": result,
             "error": "",
             "artifactDirectoryPath": str(artifacts),
+            "conversationId": "chat-1",
+            "rootConversationId": root,
         }
         said = client.prompt("hook " + json.dumps(payload))[1]
         got = json.loads(asked.read_text()) if asked.exists() else None
         return json.loads(said).get("overwriteResult") if said else "failed", got
 
     body = "\n".join(f"line {n} of the output" for n in range(1, 201))
+
+    # An edit is told with what is wrong in the file now, one of a subagent as omp's own setting has it.
+    edit = {"Path": "/src/a.rs"}
+    told, _ = hook("edit_file", edit, "Applied 1 edit.")
+    assert told == "Applied 1 edit.\n\nLSP Diagnostics for /src/a.rs", told
+    assert hook("edit_file", edit, "Applied 1 edit.", root="main")[0] is None
 
     # A file is asked for with its lines and where they start.
     short, got = hook(
@@ -797,9 +810,8 @@ def shortens_long_tool_output():
         (23, {"CommandLine": "make"}),
         (24, fail),
     ):
-        assert (hook("run_command", args, body, step=step)[0] == "failed") == (
-            args is fail
-        )
+        whole = hook("run_command", args, body, step=step)[0] is None
+        assert whole == (args is fail), step
     notes = (artifacts / ".system_generated/spotlight").glob("2?-*.json")
     failed = [
         n.name[:2] for n in notes if "failed" in json.loads(n.read_text())["title"]

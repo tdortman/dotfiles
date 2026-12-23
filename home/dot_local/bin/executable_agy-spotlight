@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """A hook of `agy` that shortens long tool output the way omp does, with omp's own code (PostToolUse), and stops a
 turn and its subagents when a chat got too long, for `agy-account` to trim it and go on (PreInvocation, PreToolUse).
-`--size FOLDER` tells `agy-account` how long a chat is.
+It also adds what language servers find wrong in the files a chat edits. `--size FOLDER` tells `agy-account` how long a
+chat is.
 
 `agy-account run` starts that code, `shaper.ts`, behind the socket named in `AGY_SPOTLIGHT`: the hook runs in agy's
 sandbox, where omp cannot start and its credentials must not be. Elsewhere the variable is unset and output stays
-whole. A failure exits nonzero, which agy logs, and the model gets the whole output.
+whole. After a failure, which agy logs, the model gets the whole output.
 """
 
 import datetime
@@ -15,6 +16,7 @@ import re
 import socket
 import sys
 import time
+import traceback
 from pathlib import Path
 
 SHOWING = re.compile(r"Showing lines (\d+)-\d+ of \d+")
@@ -235,6 +237,45 @@ def pause(call: dict) -> dict:
     return {"terminationBehavior": "terminate"}
 
 
+# What a part of this fails with: the shaper is gone or answers with an error, or agy tells of a call in another way.
+FAILURES = (OSError, RuntimeError, ValueError, LookupError, TypeError)
+
+
+def complain(call: dict, step: Path, what: str, error: Exception) -> None:
+    """Has the chat say that a part of this fails: once, not under every result. agy only logs it."""
+    notes = step.parent.parent / "spotlight"
+    failed = notes / f"failed-{what}"
+    if failed.exists():
+        return
+    notes.mkdir(parents=True, exist_ok=True)
+    failed.touch()
+    title = {
+        "shorten": "spotlight: failed, results stay whole",
+        "diagnose": "errors after edits: failed, edits go unchecked",
+    }[what]
+    told = {
+        "saved": "failed",
+        "title": f"{chr(0xF005)} {title}",
+        "description": f"{error!r}. Opening the chat again may help. If not, an agent can fix the scripts in "
+        "~/.local/share/agy-spotlight or ~/.local/bin/agy-spotlight.",
+    }
+    note = notes / f"{step.name}-{call['toolCall']['id']}.json"
+    note.write_text(json.dumps(told))
+
+
+def diagnose(call: dict) -> str | None:
+    """What language servers find newly wrong in the files of a chat, right after an edit or later."""
+    tool = call["toolCall"]
+    edits = tool["name"] in ("edit_file", "write_file")
+    request = {
+        "conversation": call["conversationId"],
+        "edited": (tool.get("args") or {}).get("Path") if edits else None,
+        "tool": tool["name"],
+        "subagent": call["conversationId"] != call["rootConversationId"],
+    }
+    return shape(request).get("text")
+
+
 def main() -> None:
     if sys.argv[1:2] == ["--size"]:
         print(json.dumps(size(Path(sys.argv[2]))))
@@ -243,31 +284,25 @@ def main() -> None:
     if call.get("hookEventName") in ("PreInvocation", "PreToolUse"):
         print(json.dumps(pause(call) if os.environ.get("AGY_SPOTLIGHT") else {}))
         return
-    shorter = None
+    result = whole = call.get("result") or ""
     if os.environ.get("AGY_SPOTLIGHT") and not call.get("error"):
         steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"
         step = steps / str(call["stepIdx"])
-        notes = step.parent.parent / "spotlight"
-        failed = notes / "failed"
+        failed = step.parent.parent / "spotlight"
         try:
-            shorter = shorten(call["toolCall"], call.get("result") or "", step)
-        except Exception as error:
-            # Said once, not under every result; agy only logs it.
-            if not failed.exists():
-                notes.mkdir(parents=True, exist_ok=True)
-                failed.touch()
-                told = {
-                    "saved": "failed",
-                    "title": f"{chr(0xF005)} spotlight: failed, results stay whole",
-                    "description": f"{error!r}. Opening the chat again may help. If not, an agent can fix "
-                    "~/.local/share/agy-spotlight/shaper.ts or ~/.local/bin/agy-spotlight.",
-                }
-                note = notes / f"{step.name}-{call['toolCall']['id']}.json"
-                note.write_text(json.dumps(told))
-            raise
-        if shorter is not None:
-            failed.unlink(missing_ok=True)
-    print(json.dumps({} if shorter is None else {"overwriteResult": shorter}))
+            if (shorter := shorten(call["toolCall"], whole, step)) is not None:
+                result = shorter
+                (failed / "failed-shorten").unlink(missing_ok=True)
+        except FAILURES as error:
+            complain(call, step, "shorten", error)
+            traceback.print_exc()
+        try:
+            if wrong := diagnose(call):
+                result += f"\n\n{wrong}"
+        except FAILURES as error:
+            complain(call, step, "diagnose", error)
+            traceback.print_exc()
+    print(json.dumps({} if result == whole else {"overwriteResult": result}))
 
 
 if __name__ == "__main__":
