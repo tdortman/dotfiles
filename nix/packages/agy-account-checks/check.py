@@ -164,6 +164,14 @@ class Client:
         """The text of the next message, which is an update."""
         return self.receive()["params"]["update"]["content"]["text"]
 
+    def said_until(self, words):
+        """The text of the next messages, up to the one with these words."""
+        text = ""
+        while words not in text:
+            update = self.receive()["params"]["update"]
+            text += update.get("content", {}).get("text", "")
+        return text
+
     def extension(self, method):
         """The params of the next notification of a kind that is no session update."""
         while True:
@@ -204,12 +212,14 @@ def rotates_when_an_account_runs_out():
     state = json.loads((home.path / ".local/share/agy-accounts/state.json").read_text())
     assert abs(state["exhausted"][A] - time.time() - (3 * 3600 + 2 * 60)) < 60, state
 
-    # With every account out of quota each is asked once and the client gets the quota error.
+    # With every account out of quota each is asked once, and the turn waits for one until it is stopped.
     home.script(exhausted=[A, B])
-    response, said = client.prompt("four")
-    assert response["result"] == {"stopReason": "end_turn"}, response
+    four = client.send("session/prompt", prompt(client.session, "four"))
+    said = client.said_until("No account is left. This goes on by itself ")
     assert said.count(WARNING) == 2 and "answers" not in said, said
-    assert "No account is left. " in said and "is tried again first" in said, said
+    client.notify("session/cancel", {"sessionId": client.session})
+    ended = client.receive()
+    assert ended["id"] == four and ended["result"]["stopReason"] == "cancelled", ended
     client.close()
 
     assert home.cli("reset", "nobody@example.com").returncode == 1
@@ -259,21 +269,52 @@ def has_subagents_go_on_after_a_switch():
     client.close()
 
 
+def goes_on_once_quota_is_back():
+    # The account that is back first may be the one agy still runs on, or another.
+    for back in (B, A):
+        home = Home()
+        home.login(A, B)
+        home.env["AGY_ACCOUNT_REFRESH"] = "0.5"
+        home.script(exhausted=[A, B])
+        client = Client(home)
+        turn = client.send("session/prompt", prompt(client.session, "team"))
+        client.said_until("No account is left. ")
+        prompts = home.path / "fake-agy-prompts.jsonl"
+        prompts.unlink(missing_ok=True)
+        # It says so once, and asks no account meanwhile.
+        time.sleep(1.5)
+        assert client.messages.empty() and not prompts.exists()
+
+        home.script()
+        home.lapse(back)
+        said = client.said_until("goes on")
+        assert f"Quota is back, continuing on {back}." in said, said
+        assert said.endswith(f"{back} goes on sub-busy sub-empty\n"), said
+        assert client.receive()["id"] == turn
+        asked = [json.loads(line)[:2] for line in prompts.read_text().splitlines()]
+        subs = ("sub-busy", "sub-empty", "sub-nested")
+        assert sorted(asked) == [[back, sub] for sub in subs], asked
+        client.close()
+
+
 def skips_an_account_that_cannot_resume():
     home = Home()
     home.login(A, B)
+    home.env["AGY_ACCOUNT_REFRESH"] = "0.5"
     client = Client(home)
     assert client.prompt("one")[1] == f"{A} answers turn 1 on default\n"
 
     home.script(exhausted=[A], signed_out=[B])
-    response, said = client.prompt("two")
-    assert response["result"] == {"stopReason": "end_turn"}, response
+    turn = client.send("session/prompt", prompt(client.session, "two"))
+    said = client.said_until("No account is left. ")
     assert WARNING in said and "answers" not in said, said
+    assert f"{B} could not resume the session (Authentication required)" in said, said
 
     # Its sign-in is back: the session is resumed in it, though its process already runs.
     home.script(exhausted=[A])
     home.lapse(B)
-    assert client.prompt("three")[1] == f"{B} answers turn 2 on default\n"
+    assert client.said_until("answers").endswith(f"{B} answers turn 2 on default\n")
+    assert client.receive()["id"] == turn
 
     # The first account's quota is back: the session returns to it.
     home.script()
@@ -1018,6 +1059,7 @@ def opens_a_usage_dialog_in_tern():
 for check in (
     rotates_when_an_account_runs_out,
     has_subagents_go_on_after_a_switch,
+    goes_on_once_quota_is_back,
     skips_an_account_that_cannot_resume,
     goes_on_after_a_dot,
     returns_to_an_account_whose_cooldown_ended_during_the_turn,

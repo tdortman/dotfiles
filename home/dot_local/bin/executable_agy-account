@@ -16,7 +16,8 @@ token is in that file when the process starts. `login` signs an account in and s
 ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
 error names, and goes on in an `agy acp` started on the next account, with the client's sessions
 resumed in it, once no other turn runs on the old one. `agy` stops all subagents when it ends, and leaves it
-to the model to wake them, so `run` opens those that were at work itself and has each go on. While the client shows quota,
+to the model to wake them, so `run` opens those that were at work itself and has each go on. A turn that no
+account has quota for waits until one has, and then goes on in the same way. While the client shows quota,
 it is read again every few minutes, and an account found empty is left between turns, without waiting
 for a prompt to fail on it. Gemini models and Claude
 and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
@@ -632,9 +633,10 @@ class Proxy:
 
     def forget(self, session: str | None) -> None:
         """Leaves the subagents of a chat stopped."""
-        self.cut = {
-            sub: cut for sub, cut in self.cut.items() if cut["session"] != session
-        }
+        for stopped in (self.cut, self.woken):
+            for sub, about in [*stopped.items()]:
+                if about["session"] == session and not about.get("request"):
+                    del stopped[sub]
 
     def go_on(self, chat: str, paused: list[str]) -> str:
         """What has a chat go on after a restart of agy, which stopped the subagents it had at work."""
@@ -700,7 +702,12 @@ class Proxy:
         """
         self.stop()
         self.launch(email)
-        cut = self.cut
+        # Another turn may have moved on before the one of a subagent did.
+        cut = {
+            sub: {key: woken[key] for key in ("session", "parent", "cwd")}
+            for sub, woken in self.woken.items()
+            if woken["request"] is None
+        } | self.cut
         child, stdout = self.child, self.stdout
         calls = [] if self.initialize is None else [("initialize", self.initialize)]
         for session, entry in self.sessions.items():
@@ -841,6 +848,16 @@ class Proxy:
         self.reports = [*filter(threading.Thread.is_alive, self.reports), thread]
         thread.start()
 
+    def retry(self) -> None:
+        """Has the turns that wait for quota go on once an account has some."""
+        while True:
+            time.sleep(min(REFRESH, 15))
+            with self.lock:
+                if self.stdin.closed:
+                    return  # the proxy is about to exit
+                if any(turn["resting"] for turn in self.waiting):
+                    self.flush()
+
     def flush(self) -> None:
         """Takes up the prompts that wait for the other turns to end."""
         waiting, self.waiting = self.waiting, []
@@ -875,11 +892,27 @@ class Proxy:
             now, marks = time.time(), state["exhausted"]
             out = {e for e in turn["tried"] if marks.get(mark_key(e, group), 0) > now}
             want = pick(state, out, group)
-            if want == self.bound and self.resumed:
+            if want is not None and turn["resting"]:
+                turn["resting"], turn["notes"] = False, ["Quota is back"]
+            cut = any(cut["session"] == session for cut in self.cut.values())
+            if want == self.bound and self.resumed and not cut:
                 break
             if want is None:
                 if not turn["failure"]:
                     break
+                if turn["out"]:
+                    if not turn["resting"]:
+                        turn["resting"] = True
+                        self.say(
+                            session,
+                            "{}. No account is left. This goes on by itself {}, or sooner if an account has quota "
+                            "before that. Stop the turn to not wait.".format(
+                                " and ".join(turn["notes"]),
+                                clock(min(marks[mark_key(e, group)] for e in out)),
+                            ),
+                        )
+                    self.waiting.append(turn)
+                    return
                 if state["order"]:
                     first = min(state["order"], key=lambda e: marks[mark_key(e, group)])
                     self.say(
@@ -991,6 +1024,7 @@ class Proxy:
                 turn["sent"] = False  # whether the chat holds the prompt
                 turn["paused"] = {}
                 turn["out"] = False  # whether its account ran out of quota
+                turn["resting"] = False  # whether it waits for quota
                 turn["held"] = False  # whether agy was seen to have logged the prompt
                 # Not worth a wait for the turns of other chats: the hook stops this one later if it is too long.
                 busy = self.turns or self.held or self.opening
@@ -1228,16 +1262,18 @@ class Proxy:
         if reset is None:
             return COOLDOWN
         units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-        return sum(
+        seconds = sum(
             int(count) * units[unit]
             for count, unit in re.findall(r"(\d+)([dhms])", reset[1])
         )
+        return max(seconds, 60)  # not at once: a reset can come a little late
 
     def serve(self) -> int:
         threading.Thread(
             target=self.pump, args=(self.child, self.stdout), daemon=True
         ).start()
         threading.Thread(target=self.refresh, daemon=True).start()
+        threading.Thread(target=self.retry, daemon=True).start()
         for line in sys.stdin.buffer:
             with self.lock:
                 self.from_client(line)
