@@ -1270,13 +1270,12 @@ class Proxy:
                 ):
                     # agy does not keep that this was for the model only, so it would show as one message.
                     for number, (who, text) in enumerate(told):
-                        chunk = {
+                        update |= {
                             "sessionUpdate": f"{who}_message_chunk",
                             "messageId": f"before-{number}",
                             "content": {"type": "text", "text": text},
                         }
-                        shown = {**message, "params": {**params, "update": chunk}}
-                        self.to_client(encode(shown))
+                        self.to_client(encode(message))
                     self.edited.add(session)
                     return
                 if update.get("sessionUpdate") == "agent_message_chunk" and isinstance(
