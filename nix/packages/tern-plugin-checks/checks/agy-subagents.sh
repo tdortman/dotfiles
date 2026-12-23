@@ -167,3 +167,28 @@ wait_for "of the three runs of the chat, not just that of the calls has a star" 
 # The page takes the steps away once it has settled.
 ctl wait 1500 >/dev/null
 sums 3 || fail "the header of folded work loses the star of its run"
+
+# Spotlight empties the old calls of a chat it trims. Opened again, the chat still shows what they were.
+cat >"$work/trimmed.py" <<'EOF'
+import json, pathlib, sqlite3
+home = pathlib.Path.home() / ".gemini/antigravity-cli"
+logs = home / "brain/trimmed/.system_generated/logs"
+logs.mkdir(parents=True)
+(home / "conversations").mkdir(exist_ok=True)
+calls = [{"name": "run_command", "args": {"CommandLine": "make " + goal}} for goal in ("one", "two")]
+row = {"type": "PLANNER_RESPONSE", "step_index": 7, "tool_calls": calls}
+(logs / "transcript_full.jsonl").write_text(json.dumps(row) + "\n")
+with sqlite3.connect(home / "conversations/trimmed.db") as db:
+    db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+    stored = b"".join(b"\n\x06call_%d\x12\x0brun_command\x1a\x02{}" % n for n in (1, 2))
+    db.execute("INSERT INTO steps VALUES (7, 15, ?)", (stored,))
+for call in ("call_1", "call_2", "call_3"):
+    body = {"sessionUpdate": "tool_call", "status": "completed", "toolCallId": call, "name": "run_command"}
+    body.update(title="Run run_command", kind="execute", rawInput={})
+    params = {"sessionId": "trimmed", "update": body}
+    print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}))
+EOF
+opened=$(HOME=$work/home bash "$3" python3 "$work/trimmed.py" </dev/null |
+  jq --raw-output '.params.update | select(.sessionUpdate == "tool_call") | "\(.title): \(.rawInput.CommandLine)"')
+[[ $opened == $'make one: make one\nmake two: make two\nRun run_command: null' ]] ||
+  fail "the emptied calls of a trimmed chat show as: $opened"

@@ -47,6 +47,7 @@ workers = {}  # session -> the worker of an Orchestrator that is at work in it: 
 routed = {}  # (session, call id) -> the worker that made the call
 running = {}  # worker -> its calls that have not ended
 leaving = {}  # worker that was relieved while its calls run -> (its session, why it stops)
+emptied = {}  # the arguments of the calls of chats being opened again
 inbox = []
 seen = set()
 # An agent names a subagent in a reply by the start of its id in a code span, which Tern takes for a commit.
@@ -356,10 +357,12 @@ def logged_models(session_id):
     return [model.decode() for model in found]
 
 
-def logged_responses(session_id):
+def logged_responses(session_id, latest=4 << 20):
+    # Those in the latest bytes of the log, or all.
     try:
         with open(os.path.join(brain, session_id, ".system_generated", "logs", "transcript_full.jsonl"), "rb") as file:
-            file.seek(max(0, file.seek(0, os.SEEK_END) - (4 << 20)))
+            if latest:
+                file.seek(max(0, file.seek(0, os.SEEK_END) - latest))
             lines = file.read().split(b"\n")
     except OSError:
         return []
@@ -565,6 +568,7 @@ def normalize(line):
             models[model.get("modelId")] = model.get("name")
     if isinstance(message.get("result"), dict) and message["result"].get("sessionId"):
         settle(message["result"]["sessionId"])  # an opened chat has told all its turns
+        emptied.clear()
         sys.stdout.buffer.write(b"".join([leave(worker, now=True) for worker in list(leaving)]))
     if isinstance(message.get("result"), dict) and message["result"].get("stopReason"):
         # The answer to a prompt does not name its session: with several workers, a turn ends on a reply.
@@ -587,7 +591,10 @@ def normalize(line):
         call = update.get("toolCallId")
         if update.get("status") == "completed" and isinstance(session_id, str) and isinstance(call, str):
             note = shortened(session_id, "*-" + glob.escape(call))
+        restored = restore(session_id, update)
         changed = normalize_update(session_id, update)
+        if changed is False:
+            changed = restored
     else:
         return line
     shown_in = session_id if kind == "agent_message_chunk" or changed is None else route(session_id, kind, update)
@@ -668,6 +675,55 @@ def discover():
                 announce(message)
 
 
+def detail(update, args):
+    path = args.get("Path")
+    if isinstance(path, str):
+        update["locations"] = [{"path": path}]
+        new = next((args[key] for key in ("Replacement", "Content") if isinstance(args.get(key), str)), None)
+        if update.get("kind") == "edit" and new is not None:
+            diff = {"type": "diff", "path": path, "newText": new}
+            if isinstance(args.get("Target"), str):
+                diff["oldText"] = args["Target"]
+            update["content"] = [diff]
+
+
+def logged_calls(session_id):
+    # The arguments of the calls of a chat by their ids: agy stores the ids, and logs the arguments, by step.
+    logs, found = {row.get("step_index"): row.get("tool_calls") for row in logged_responses(session_id, None)}, {}
+    try:
+        uri = pathlib.Path(home, "conversations", session_id + ".db").as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True, timeout=0.2)
+        try:
+            for step, data in db.execute("SELECT idx, step_payload FROM steps WHERE step_type = 15"):
+                ids = {}
+                for match in re.finditer(rb"\n(.)([\w.-]+)\x12(.)([a-z_]+)\x1a", data or b"", re.S):
+                    if match[1][0] == len(match[2]) and match[3][0] == len(match[4]):
+                        ids[match[2].decode()] = match[4].decode()
+                calls = logs.get(step) or []
+                if list(ids.values()) == [call.get("name") for call in calls]:
+                    found.update(zip(ids, (call.get("args") for call in calls)))
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass  # the calls show without their arguments
+    return found
+
+
+def restore(session_id, update):
+    # Spotlight empties the old calls of a chat it trims. One that is opened again shows what they were.
+    if update.get("sessionUpdate") != "tool_call" or update.get("status") != "completed" or update.get("rawInput") != {}:
+        return False
+    if session_id not in emptied:
+        emptied[session_id] = logged_calls(session_id)
+    args = emptied[session_id].get(update.get("toolCallId"))
+    if not isinstance(args, dict) or not args:
+        return False
+    update["rawInput"], update["args"] = args, args
+    update["title"] = str(args.get("CommandLine") or args.get("toolSummary") or update.get("title"))
+    detail(update, args)
+    return True
+
+
 def tool_call(session_id, call_id, call):
     name, args = call.get("name"), call.get("args")
     args = args if isinstance(args, dict) else {}
@@ -684,15 +740,7 @@ def tool_call(session_id, call_id, call):
         "title": str(args.get("toolSummary") or name),
         "rawInput": args,
     }
-    path = args.get("Path")
-    if isinstance(path, str):
-        update["locations"] = [{"path": path}]
-        new = next((args[key] for key in ("Replacement", "Content") if isinstance(args.get(key), str)), None)
-        if update["kind"] == "edit" and new is not None:
-            diff = {"type": "diff", "path": path, "newText": new}
-            if isinstance(args.get("Target"), str):
-                diff["oldText"] = args["Target"]
-            update["content"] = [diff]
+    detail(update, args)
     if normalize_update(session_id, update) is None:
         return None
     todo(update)
