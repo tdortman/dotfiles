@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks in a headless Tern that acp-concise draws an ACP chat's completed tool calls as
 # one-line rows, a Bash call's with its command, leaves a call opened from the Fold work
-# summary its output, and lets an opened subagent take the chat over and give it back.
+# summary its output, and draws those of an opened subagent the same way, within the chat.
 #
 # Usage: acp-concise.sh TERN PLUGINS
 set -euo pipefail
@@ -47,7 +47,7 @@ inline() {
 wait_for "the Bash row does not show its command in the row" "$bash, $bash .sf-lt" inline
 
 ctl click "$task > .sf-tool-head" >/dev/null
-alone() { [[ $(shown '.sf-main > *') == 1 ]] && rows "$task .sf-agent-kids > .sf-tool" 1; }
-wait_for "an opened subagent does not take the chat over with its own call as a row" '.sf-main > *' alone
+within() { [[ $(shown "$calls") == 5 ]] && rows "$task .sf-agent-kids > .sf-tool" 1; }
+wait_for "an opened subagent does not show its own call as a row, with the chat around it" "$calls" within
 ctl click "$task > .sf-tool-head" >/dev/null
-wait_for "closing the subagent does not bring the chat's calls back" "$calls" rows "$calls" 5
+wait_for "the closed subagent is not a one-line row again" "$calls" rows "$calls" 5
