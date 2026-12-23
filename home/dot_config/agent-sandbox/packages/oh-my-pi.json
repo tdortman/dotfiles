@@ -47,6 +47,7 @@
       { "path": "~/.config/google-chrome-canary/NativeMessagingHosts/sh.omp.browser.json", "access": "read", "comment": "global_package" },
       { "path": "~/.config/google-chrome-unstable/NativeMessagingHosts/sh.omp.browser.json", "access": "read", "comment": "global_package" },
       { "path": "~/.config/orca/agent-hooks", "access": "read", "comment": "global_package" },
+      { "path": "~/.local/share/agy-spotlight", "access": "read", "comment": "global_package" },
       { "path": "~/.local/state/tern", "access": "write", "comment": "global_package" },
       { "path": "~/.omp/antigravity-cli/bin/*/agy", "access": "execute", "comment": "global_package" },
       { "path": "~/.pi/agent/ayu/checkpoints/sessions", "access": "write", "comment": "global_package" },
