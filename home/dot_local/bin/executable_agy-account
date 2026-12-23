@@ -32,6 +32,9 @@ file; `mcp` signs in to it again when that login ran out.
 `settings.json`, so `run` opens new sessions on the model named in `AGY_ACP_MODEL` (a name or id
 of agy's `model` option, such as `Orchestrator (Neon)`). The client may still switch away from it. agy
 opens an earlier session on its default too, so `run` keeps the model of each and puts it back.
+
+agy says nowhere at which reasoning level the worker of an Orchestrator runs. The list of models it loads
+while it reads the quota does, so that passes through here, and `tern-agy-acp` shows the level.
 """
 
 import base64
@@ -40,6 +43,7 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
+import http.server
 import json
 import os
 import queue
@@ -76,6 +80,8 @@ MODEL = os.environ.get("AGY_ACP_MODEL")
 IN_TERN = bool(os.environ.get("TERN_PANE") or os.environ.get("TERN_WINDOW_PANE"))
 ACTIVE = Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
 MCP = ACTIVE.with_name("mcp_oauth_tokens.json")
+# Google's server for agy, which agy takes from this variable too.
+CLOUD = os.environ.get("CLOUD_CODE_URL") or "https://daily-cloudcode-pa.googleapis.com"
 # Where agy has an MCP server send the browser, to show the code to paste.
 CALLBACK = "https://antigravity.google/oauth-callback"
 FILE_AUTH = {"SSH_TTY": "agy-account"}
@@ -1022,19 +1028,78 @@ def login() -> None:
     typer.echo(f"agy-account: stored {email}")
 
 
+class Relay(http.server.BaseHTTPRequestHandler):
+    """Passes the requests of an `agy` on to Google, and keeps the list of models that comes back."""
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        own = ("host", "connection", "content-length", "accept-encoding")
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in own}
+        request = urllib.request.Request(
+            CLOUD + self.path, body or None, headers, method=self.command
+        )
+        try:
+            answer = urllib.request.urlopen(request, timeout=30)
+            status = answer.status
+        except urllib.error.HTTPError as error:
+            answer, status = error, error.code
+        except OSError as error:
+            self.send_error(502, str(error))
+            return
+        with answer:
+            data = answer.read()
+            self.send_response(status)
+            self.send_header("Content-Type", answer.headers.get("Content-Type", ""))
+        if self.path.endswith(":fetchAvailableModels") and status == 200:
+            keep_workers(data)
+        self.send_header("Content-Length", str(len(data)))
+        with contextlib.suppress(ConnectionError):  # agy exits without waiting for all
+            self.end_headers()
+            self.wfile.write(data)
+
+    do_GET = do_POST
+
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+
+def keep_workers(listed: bytes) -> None:
+    """Keeps what the worker of an Orchestrator is called when it is picked by itself, which names its level:
+    `Gemini Helium (Orchestrator)` is the `Gemini Helium (...)` of the same thinking level."""
+    workers, offered = {}, {}
+    try:
+        for model in json.loads(listed)["models"].values():
+            name, level = model.get("displayName", ""), model.get("thinkingLevel")
+            family, _, label = name.partition(" (")
+            if label == "Orchestrator)":
+                workers[name] = (family, level)
+            elif label and level is not None:
+                offered[family, level] = name
+    except (ValueError, KeyError, AttributeError):
+        return
+    known = {name: offered[key] for name, key in workers.items() if key in offered}
+    with locked():
+        write(STORE / "workers.json", json.dumps(known).encode())
+
+
 def usage(email: str) -> tuple[list[Limit] | str, dict[str, float | None]]:
     """The quota an account has left as `agy usage` reports it, or why it is unknown; and for each group when
     it is back, or None if it has quota left."""
     # A home holding only this account's login leaves the login in use alone. `unsafe-agy` is agy
     # outside its sandbox, which would not see that home; this command runs no model or tool.
     agy = shutil.which("unsafe-agy") or "agy"
-    with tempfile.TemporaryDirectory() as home:
+    with (
+        tempfile.TemporaryDirectory() as home,
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay,
+    ):
         login_file = Path(home) / ACTIVE.relative_to(Path.home())
         write(login_file, token(email).read_bytes())
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        cloud = f"http://127.0.0.1:{relay.server_port}"
         try:
             done = subprocess.run(
                 [agy, "usage", "--json"],
-                env={**os.environ, **FILE_AUTH, "HOME": home},
+                env={**os.environ, **FILE_AUTH, "HOME": home, "CLOUD_CODE_URL": cloud},
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -1048,6 +1113,7 @@ def usage(email: str) -> tuple[list[Limit] | str, dict[str, float | None]]:
             errors = [line for line in said if line.startswith("Error")] or said[-1:]
             return f"quota unknown: {' '.join(errors) or 'agy said nothing'}", {}
         finally:
+            relay.shutdown()
             if account(login_file) == email:
                 with locked():
                     write(token(email), login_file.read_bytes())

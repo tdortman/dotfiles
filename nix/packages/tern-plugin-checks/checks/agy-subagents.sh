@@ -39,7 +39,7 @@ ctl run "\"$tern acp agy-shim --prompt go\"" >/dev/null
 wait_for "the turn did not end" "main" said "Killed the Sleeper."
 
 # The worker has its model, its report and its own steps; the chat keeps those of the planner.
-wait_for "the worker does not show the model it runs on" "main" said "Gemini Nova"
+wait_for "the worker does not show its model and level" "main" said "Gemini Nova (XHigh)"
 wait_for "the worker does not show what it reported" "main" said "Moved. **All tests pass.**"
 said "Review it" || fail "the planner's own step is not in the chat"
 if said "Move the parser" || said "exit_plan_mode"; then

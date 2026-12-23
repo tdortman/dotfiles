@@ -285,7 +285,13 @@ def worker_model(session_id):
             for (data,) in db.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 20"):
                 match = re.search(rb"([A-Z][\w .]+) \(Orchestrator\)", data or b"")
                 if match:
-                    return match.group(1).decode()
+                    # agy-account keeps the name that says the reasoning level too.
+                    share = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+                    try:
+                        known = json.loads(pathlib.Path(share, "agy-accounts", "workers.json").read_text())
+                    except (OSError, ValueError):
+                        known = {}
+                    return known.get(match.group(0).decode()) or match.group(1).decode()
         finally:
             db.close()
     except sqlite3.Error:

@@ -12,6 +12,7 @@ still runs and the Old one was killed. The turn names the Watcher before it call
 """
 
 import json
+import os
 import pathlib
 import sqlite3
 import sys
@@ -155,6 +156,10 @@ def orchestrate():
         # The only place that names the worker's model.
         named = b"\x12\x1bGemini Nova (Orchestrator)\x1a\x17gemini-flash-worker-agy"
         chat.execute("INSERT INTO gen_metadata VALUES (0, ?)", (named,))
+    share = os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share"
+    known = pathlib.Path(share, "agy-accounts", "workers.json")
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_text('{"Gemini Nova (Orchestrator)": "Gemini Nova (XHigh)"}')
     runs("gemini-pro-orchestrator-neon")
     call(10, "run_command", {"CommandLine": "ls", "toolSummary": "Look around"})
     call(

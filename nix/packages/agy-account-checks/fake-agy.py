@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -223,6 +224,13 @@ def usage():
     script = read(Path(os.environ["FAKE_AGY_HOME"]) / "fake-agy.json", {})
     if not email or email in script.get("signed_out", []):
         sys.exit("Error: Please sign in to view account usage.")
+    if script.get("lists_models"):
+        url = os.environ["CLOUD_CODE_URL"] + "/v1internal:fetchAvailableModels"
+        login = {"Authorization": f"Bearer {email}"}
+        with urllib.request.urlopen(
+            urllib.request.Request(url, b"{}", login)
+        ) as answer:
+            json.load(answer)
     exhausted = script.get("exhausted", [])
     third_party = any(entry.startswith(f"{email} claude") for entry in exhausted)
     later = datetime.timedelta(hours=3, minutes=2)

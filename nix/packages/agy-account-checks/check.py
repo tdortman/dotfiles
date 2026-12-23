@@ -506,6 +506,45 @@ def lists_remaining_quota():
     assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
 
 
+def learns_the_level_of_an_orchestrators_worker():
+    """agy lists the worker without its level, which the same model at that level gives away."""
+    asked = []
+    models = {
+        "low": {"displayName": "Gemini Nova (Low)", "thinkingLevel": 1},
+        "top": {"displayName": "Gemini Nova (Extreme)", "thinkingLevel": 100},
+        "else": {"displayName": "Gemini Neon (High)", "thinkingLevel": 100},
+        "worker": {"displayName": "Gemini Nova (Orchestrator)", "thinkingLevel": 100},
+        "planner": {"displayName": "Orchestrator (Neon)", "thinkingLevel": 100},
+        "tab": {},
+    }
+
+    class Google(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            asked.append((self.path, self.headers["Authorization"], body))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"models": models}).encode())
+
+        def log_message(self, format, *args):
+            pass
+
+    google = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Google)
+    threading.Thread(target=google.serve_forever, daemon=True).start()
+    home = Home()
+    home.login(A)
+    home.script(lists_models=True)
+    url = f"http://127.0.0.1:{google.server_port}"
+    listed = home.cli("list", CLOUD_CODE_URL=url)
+    google.shutdown()
+    assert "42%" in listed.stdout, listed
+    assert asked == [("/v1internal:fetchAvailableModels", f"Bearer {A}", b"{}")], asked
+    known = home.path / ".local/share/agy-accounts/workers.json"
+    assert json.loads(known.read_text()) == {
+        "Gemini Nova (Orchestrator)": "Gemini Nova (Extreme)"
+    }, known.read_text()
+
+
 def tells_tern_about_the_account_and_quota():
     home = Home()
     home.login(A, B)
@@ -914,6 +953,7 @@ for check in (
     switches_once_the_other_turns_end,
     keeps_quota_groups_apart,
     lists_remaining_quota,
+    learns_the_level_of_an_orchestrators_worker,
     tells_tern_about_the_account_and_quota,
     refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
