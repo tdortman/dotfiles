@@ -15,7 +15,9 @@ token is in that file when the process starts. `login` signs an account in and s
 `run` starts `agy acp` on the first stored account that has quota left and stands between it and the
 ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
 error names, and the prompt is sent again to an `agy acp` started on the next account, with the
-client's sessions resumed in it, once no other turn runs on the old one. Gemini models and Claude
+client's sessions resumed in it, once no other turn runs on the old one. While the client shows quota,
+it is read again every few minutes, and an account found empty is left between turns, without waiting
+for a prompt to fail on it. Gemini models and Claude
 and GPT models have their own quotas, and are marked apart. All accounts share the one `~/.gemini`:
 settings, rules, MCP servers and conversations.
 An MCP server that signs in with OAuth has one login for all of them, kept beside that token
@@ -72,6 +74,8 @@ CALLBACK = "https://antigravity.google/oauth-callback"
 FILE_AUTH = {"SSH_TTY": "agy-account"}
 # How long an account is left alone when the error names no reset time.
 COOLDOWN = 3600
+# Seconds between two readings of the quota the client shows.
+REFRESH = float(os.environ.get("AGY_ACCOUNT_REFRESH") or 300)
 RESET = re.compile(r"Resets in ((?:\d+[dhms] ?)+)")
 QUOTA = re.compile(
     r"RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|\bcode 429\b|quota (?:limit )?reached|exhausted your quota",
@@ -356,6 +360,44 @@ class Proxy:
             ).start()
         return None
 
+    def move(self, email: str, group: str) -> dict | None:
+        """Switches to an account and tells the client, or marks the account when a session does not resume in it."""
+        error = self.switch(email)
+        # Tern forgets the limits of the previous account on hearing of another.
+        self.announce()
+        if error is not None:
+            self.resumed = False
+            mark(email, group)
+        elif self.quota_asked:
+            self.report()
+        return error
+
+    def leave_empty(self) -> None:
+        """Moves on from an account without quota while no turn runs, if another account has some."""
+        while not (self.turns or self.held or self.opening):
+            # The proxy is about to exit.
+            if self.stdin.closed or self.child.poll() is not None:
+                return
+            with locked():
+                state = load()
+            now, marks, group = time.time(), state["exhausted"], self.group
+            want = pick(state, group=group)
+            if (
+                want is None
+                or marks.get(mark_key(self.bound, group), 0) <= now
+                or marks.get(mark_key(want, group), 0) > now
+                or self.move(want, group) is None
+            ):
+                return
+
+    def refresh(self) -> None:
+        """Keeps the quota the client shows current, during long turns and between turns."""
+        while True:
+            time.sleep(REFRESH)
+            with self.lock:
+                if self.quota_asked:
+                    self.report()
+
     def say(self, session: str | None, text: str, severity: str = "warning") -> None:
         """Shows the client a note of agy-account's own in a session: as a notice, which is no part of the
         reply, else as text in it."""
@@ -380,7 +422,8 @@ class Proxy:
         self.to_client(encode({"method": "_auth/status_update", "params": params}))
 
     def report(self, request=None) -> None:
-        """Tells the client the quota of the account in use: in answer to its `quota/status`, else as an update."""
+        """Tells the client the quota of the account in use, in answer to its `quota/status` or else as an update,
+        and leaves that account if it is empty."""
         email, group = self.bound, self.group
 
         def work() -> None:
@@ -398,10 +441,12 @@ class Proxy:
                     self.to_client(
                         encode({"method": "quota/status_update", "params": params})
                     )
+                if email == self.bound:
+                    self.leave_empty()
 
         # Not a daemon: a query cut off would leave its copy of the login behind.
         thread = threading.Thread(target=work)
-        self.reports.append(thread)
+        self.reports = [*filter(threading.Thread.is_alive, self.reports), thread]
         thread.start()
 
     def flush(self) -> None:
@@ -461,15 +506,9 @@ class Proxy:
                     )
                 self.waiting.append(turn)
                 return
-            error = self.switch(want)
+            error = self.move(want, group)
             if error is None:
-                # Tern forgets the limits of the previous account on hearing of another.
-                self.announce()
-                if self.quota_asked:
-                    self.report()
                 break
-            self.resumed = False
-            mark(want, group)
             turn["tried"].add(want)
             turn["notes"].append(
                 "{} could not resume the session ({})".format(
@@ -703,6 +742,7 @@ class Proxy:
         threading.Thread(
             target=self.pump, args=(self.child, self.stdout), daemon=True
         ).start()
+        threading.Thread(target=self.refresh, daemon=True).start()
         for line in sys.stdin.buffer:
             with self.lock:
                 self.from_client(line)

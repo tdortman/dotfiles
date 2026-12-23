@@ -522,6 +522,50 @@ def tells_tern_about_the_account_and_quota():
     client.close()
 
 
+def refreshes_quota_and_leaves_an_empty_account():
+    home = Home()
+    home.login(A, B)
+    home.env["AGY_ACCOUNT_REFRESH"] = "0.5"
+    client = Client(home)
+    client.call("quota/status", {})
+    assert client.extension("_auth/status_update")["authStatus"]["label"] == "a"
+
+    # A running turn sees the quota fall, and keeps its account.
+    held = client.send("session/prompt", prompt(client.session, "hold"))
+    home.script(exhausted=[A])
+    deadline = time.time() + 30
+    while True:
+        name, params = client.extensions.get(timeout=30)
+        assert name == "quota/status_update", (name, params)
+        if params["pools"][0]["meters"][1]["usedPercent"] == 100:
+            break
+        assert time.time() < deadline, params
+    assert client.messages.empty()
+
+    # The account is left once the turn ends, before another prompt fails on it.
+    client.notify("session/cancel", {"sessionId": client.session})
+    assert client.receive()["id"] == held
+    assert client.extension("_auth/status_update")["authStatus"]["label"] == "b"
+    assert client.prompt("one")[1] == f"{B} answers turn 1 on default\n"
+
+    # Quota used up elsewhere is noticed while the chat is idle. `list` learns that the first account is back.
+    home.script(exhausted=[B])
+    home.listed()
+    assert client.extension("_auth/status_update")["authStatus"]["label"] == "a"
+    assert client.prompt("two")[1] == f"{A} answers turn 2 on default\n"
+
+    # With no quota anywhere the account stays.
+    home.script(exhausted=[A, B])
+    while (
+        client.extension("quota/status_update")["pools"][0]["meters"][1]["usedPercent"]
+        != 100
+    ):
+        pass
+    time.sleep(1.5)
+    while not client.extensions.empty():
+        assert client.extensions.get()[0] == "quota/status_update"
+    client.close()
+
 def opens_a_usage_dialog_in_tern():
     home = Home()
     home.login(A, B)
@@ -571,6 +615,7 @@ for check in (
     keeps_quota_groups_apart,
     lists_remaining_quota,
     tells_tern_about_the_account_and_quota,
+    refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
     opens_new_sessions_on_the_chosen_model,
     signs_in_to_an_mcp_server_again,
