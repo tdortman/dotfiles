@@ -49,24 +49,7 @@ def compact(count: int) -> str:
     return f"{count / 1000:.1f}K" if count >= 1000 else str(count)
 
 
-def label(request: dict) -> str:
-    """What a call is known by in the chat: Tern puts what is said of several parallel calls below all of them."""
-    args = request["args"]
-    if "path" in request:
-        lines = f":{request['range']}" if "range" in request else ""
-        return Path(request["path"]).name + lines
-    says = (
-        request["intent"]
-        or args.get("CommandLine")
-        or args.get("query")
-        or args.get("ToolName")
-        or request["tool"]
-    )
-    says = " ".join(says.split())
-    return says if len(says) <= 60 else f"{says[:59]}…"
-
-
-def notice(shaped: dict, call: str) -> dict[str, str]:
+def notice(shaped: dict) -> dict[str, str]:
     """What omp says under a result it shortened: the tokens saved, and its chart of the lines, which the plugin
     acp-concise shows on hover."""
     scores, why, saved = shaped["scores"], shaped["why"], shaped["saved"]
@@ -113,7 +96,7 @@ def notice(shaped: dict, call: str) -> dict[str, str]:
     return {
         "saved": tokens,
         # omp's star, and its shooting star.
-        "title": f"{chr(0xF1742 if saved > 10000 else 0xF005)} spotlight: saved {tokens} toks · {call}",
+        "title": f"{chr(0xF1742 if saved > 10000 else 0xF005)} spotlight: saved {tokens} toks",
         "description": f'```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 40" width="{width}" '
         f'height="40">{drawn}</svg>\n```\n\n{" · ".join(facts)}',
     }
@@ -171,7 +154,7 @@ def shorten(call: dict, result: str, step: Path) -> str | None:
     if shaped["saved"] > 0 and shaped["why"]:
         notes = step.parent.parent / "spotlight"
         notes.mkdir(parents=True, exist_ok=True)
-        note = json.dumps(notice(shaped, label(request)))
+        note = json.dumps(notice(shaped))
         (notes / f"{step.name}-{call['id']}.json").write_text(note)
     return head + shaped["text"]
 

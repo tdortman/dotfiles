@@ -772,7 +772,7 @@ def shortens_long_tool_output():
     (told,) = (artifacts / ".system_generated/spotlight").glob("7-*.json")
     told = json.loads(told.read_text())
     assert told["saved"] == "~1.5K" and told["title"].endswith(
-        "spotlight: saved ~1.5K toks · Build it"
+        "spotlight: saved ~1.5K toks"
     ), told
     assert "kept 1 of 200 lines · 1 by score · 1 folded · " in told["description"], told
 

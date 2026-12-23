@@ -113,45 +113,52 @@ tern.css("subagents", [[
 
 tern.css("spotlight", [[
 /*
- * The notice tern-agy-acp puts under a result Spotlight shortened is the only one with a drawing. It reads as
+ * The call tern-agy-acp puts in one whose result Spotlight shortened is the only Skill with a drawing. It reads as
  * omp's line does: what it saved, and on hover a card with the chart of the lines and what was kept.
  */
-.sf-main:not([data-app="omp"]) [data-role="omp.notice.agent"]:has(> .sf-section-body .sfig) {
+.sf-main:not([data-app="omp"]) .sf-tool .sf-tool[data-role="omp.tool.skill"]:has(.sfig) {
   position: relative;
-  font: 500 12px/18px var(--sans);
-  color: var(--sf-c-accent);
+  overflow: visible;
+  width: max-content;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  box-shadow: none;
 
-  &:has(> .sf-section-head > .sf-head:hover) {
+  &:hover {
     z-index: 5;
+    background: rgb(from var(--sf-c-accent) r g b / 12%);
   }
 
-  > .sf-section-head {
-    padding: 0;
-    font: inherit;
-    color: inherit;
+  /* A click would fold the chart away. */
+  > .sf-tool-head {
+    pointer-events: none;
+    min-height: 0;
+    margin: 0;
+    padding: 0 6px;
 
-    > .sf-head {
-      flex: none;
-      padding: 0 6px;
-      border-radius: 5px;
-
-      &:hover {
-        background: rgb(from var(--sf-c-accent) r g b / 12%);
-      }
-    }
-
-    .sf-icon {
+    > :not(.sf-tool-line),
+    .sf-tool-title,
+    .sf-tool-sp {
       display: none;
     }
 
-    .sf-text,
-    .sf-text > span {
-      font: inherit;
-      color: inherit;
+    .sf-tool-line {
+      padding: 0;
+    }
+
+    .sf-tool-target {
+      margin: 0;
+      padding: 0;
+      font: 500 12px/18px var(--sans);
+      color: var(--sf-c-accent);
     }
   }
 
-  > .sf-section-body {
+  > .sf-tool-body {
     position: absolute;
     top: 100%;
     left: 0;
@@ -167,9 +174,15 @@ tern.css("spotlight", [[
     box-shadow:
       0 0 0 1px var(--l2),
       0 12px 32px -12px rgb(0 0 0 / 50%);
+
+    /* The conversation line. */
+    &::before,
+    &::after {
+      content: none;
+    }
   }
 
-  > .sf-section-head:has(> .sf-head:hover) + .sf-section-body {
+  &:hover > .sf-tool-body {
     visibility: visible;
   }
 
@@ -199,6 +212,70 @@ tern.css("spotlight", [[
   }
 }
 ]])
+
+-- As in omp, a folded call Spotlight saved on ends in a star and the tokens, and the header of its run has their sum.
+-- The page has nothing of a call inside a folded one, so tern-agy-acp leaves the numbers in this folder.
+local stars = (tern.getenv("HOME") or "") .. "/.cache/tern-agy-acp"
+
+local function star(selector: string, saved: number, rest: string): string
+	-- omp's star, and its shooting star.
+	local icon = if saved > 10000 then "\\f1742" else "\\f005"
+	local tokens = if saved >= 1000 then string.gsub(string.format("%.1fk", saved / 1000), "%.0k", "k") else tostring(saved)
+	return `{selector} \{ content: "{icon}  {tokens}"; white-space: pre; flex: none; padding: 0 6px; font: 500 12px/18px var(--sans); color: var(--sf-c-accent); {rest} }\n`
+end
+
+local seen = ""
+
+local function show_stars()
+	local ok, names = pcall(tern.fs.list, stars)
+	names = if ok then names else {}
+	local now = table.concat(names, " ")
+	if now == seen then
+		return
+	end
+	local css = {}
+	for _, name in names do
+		if string.sub(name, -5) == ".json" then
+			local read, text = pcall(tern.fs.read, stars .. "/" .. name)
+			if not read then
+				return -- replaced since: the next look has its successor
+			end
+			local told = tern.json.decode(text)
+			-- A folded call follows its line and that the header, among what else the chat has.
+			for id, saved in told.calls do
+				local call = `[data-id$="{id}"]`
+				table.insert(
+					css,
+					star(
+						`.sf-work-line:not(.sf-work-more):has(~ {call}):not(:has(~ :is(.sf-work-line, .sf-work-head) ~ {call})) > .sf-work-row::after`,
+						saved,
+						"box-sizing: border-box; width: 60px; margin-left: auto;"
+					)
+				)
+			end
+			for id, saved in told.runs do
+				local call = `[data-id$="{id}"]`
+				table.insert(
+					css,
+					star(
+						`.sf-work-head:has(~ {call}):not(:has(~ .sf-work-head ~ {call})) > .sf-work-label::after`,
+						saved,
+						"margin-left: 6px;"
+					)
+				)
+			end
+		end
+	end
+	seen = now
+	tern.css("stars", table.concat(css))
+end
+
+local function watch_stars()
+	show_stars()
+	tern.timer(1000, watch_stars)
+end
+
+watch_stars()
 
 local enabled = tern.kv.get("enabled") ~= false
 
