@@ -75,11 +75,11 @@ def grow(session, tokens):
         log.write(json.dumps(call) + "\n")
 
 
-def team(session, turns):
+def team(session, turns, asked):
     """Stores and logs a turn that agy could not finish, with its subagents, as agy does."""
     folder = token_file.with_name("brain")
     now = datetime.datetime.now(datetime.UTC)
-    logs = {session: {"type": "USER_INPUT", "content": "<USER_REQUEST>team"}}
+    logs = {session: {"type": "USER_INPUT", "content": f"<USER_REQUEST>{asked}"}}
     with sqlite3.connect(token_file.with_name("conversation_summaries.db")) as db:
         db.execute(
             "CREATE TABLE conversation_summaries (conversation_id, parent_conversation_id, "
@@ -226,16 +226,18 @@ def serve():
                 held[session] = request
                 continue
             model = models.get(session, "default")
-            said = params["prompt"][0]["text"]
-            prompts.setdefault(session, []).append(said)
+            said = params["prompt"][-1]["text"]
+            # agy logs the parts of a prompt as one text, with nothing between them.
+            asked = "".join(part["text"] for part in params["prompt"])
+            prompts.setdefault(session, []).extend(p["text"] for p in params["prompt"])
             if session.startswith("sub-"):
                 with (home / "fake-agy-prompts.jsonl").open("a") as file:
-                    asked = [account, session, model, folders[session], said]
-                    file.write(json.dumps(asked) + "\n")
+                    entry = [account, session, model, folders[session], said]
+                    file.write(json.dumps(entry) + "\n")
                 ask = {"sessionId": session, "options": []}
                 send({"id": 7, "method": "session/request_permission", "params": ask})
             if said == "team":
-                team(session, turns)
+                team(session, turns, asked)
                 for call, status in (("c1", "completed"), ("c2", "in_progress")):
                     start = {"sessionUpdate": "tool_call", "toolCallId": call}
                     params = {

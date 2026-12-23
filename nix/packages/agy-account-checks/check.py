@@ -83,8 +83,16 @@ class Home:
         path.write_text(json.dumps(state))
 
 
-def prompt(session, text):
-    return {"sessionId": session, "prompt": [{"type": "text", "text": text}]}
+BEFORE = 'Prior conversation (context only):\nUser: "one"\nAssistant: "done"\nEnd of prior conversation.\n'
+
+
+def prompt(session, text, before=None):
+    """A prompt, after the chat `before` it that Tern gives the model alone."""
+    parts = [{"type": "text", "text": text}]
+    if before:
+        hidden = {"annotations": {"audience": ["assistant"]}}
+        parts.insert(0, {"type": "text", "text": before, **hidden})
+    return {"sessionId": session, "prompt": parts}
 
 
 class Client:
@@ -101,6 +109,7 @@ class Client:
         assert self.process.stdin and self.process.stdout  # both are pipes
         self.stdin, self.stdout = self.process.stdin, self.process.stdout
         self.messages = queue.Queue()
+        self.updates = []  # all that was shown
         self.calls = []  # what was said of calls of tools: their ids and states
         self.extensions = queue.Queue()
         self.serial = 0
@@ -131,6 +140,7 @@ class Client:
                 break
             if "method" in message:
                 update = message["params"]["update"]
+                self.updates.append(update)
                 if "toolCallId" in update:
                     self.calls.append((update["toolCallId"], update["status"]))
                 else:
@@ -143,8 +153,8 @@ class Client:
         )
         return responses[0], text
 
-    def prompt(self, text):
-        return self.call("session/prompt", prompt(self.session, text))
+    def prompt(self, text, before=None):
+        return self.call("session/prompt", prompt(self.session, text, before))
 
     def send(self, method, params):
         """Sends a request without waiting for its response, and returns its id."""
@@ -238,7 +248,7 @@ def has_subagents_go_on_after_a_switch():
     # The quota of the second account ends too, for the subagents only: the chat itself ends its turn.
     home.script(exhausted=[A, f"{B} m-sub"])
     client = Client(home)
-    response, said = client.prompt("team")
+    response, said = client.prompt("team", BEFORE)
     assert response["result"] == {"stopReason": "end_turn"}, response
     # The chat goes on instead of starting over, and nothing the subagents say gets into it.
     assert f"{B} goes on sub-busy sub-empty\n" in said, said
@@ -337,6 +347,22 @@ def goes_on_after_a_dot():
     # Any other message is left alone.
     said = client.prompt(". ok")[1]
     assert said == f"{A} answers turn 3 on default\n", said
+    # So it is after an edit, when Tern sends the chat so far along.
+    twice = json.dumps(BEFORE + "two")
+    said = client.prompt(".", BEFORE.replace('"one"', twice))[1]
+    assert said == f"{A} goes on\n", said
+    # Opened again, the chat shows the messages of before as such.
+    client.updates.clear()
+    client.call("session/load", where)
+    shown = [
+        (update["sessionUpdate"].split("_")[0], update["content"]["text"])
+        for update in client.updates
+        if update["sessionUpdate"].endswith("message_chunk")
+    ]
+    before = [("user", "one"), ("agent", "done"), ("user", "two"), ("agent", "done")]
+    assert shown[-5:] == [*before, ("user", ".")], shown
+    # Each has an id of its own, or Tern would join those that follow each other.
+    assert len({update.get("messageId") for update in client.updates[-5:]}) == 5
     client.close()
 
 

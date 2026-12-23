@@ -284,6 +284,32 @@ def session_of(params) -> str | None:
     return session if isinstance(session, str) else None
 
 
+def for_model(block: dict) -> bool:
+    """Whether a part of a prompt is not shown to the user."""
+    return (block.get("annotations") or {}).get("audience") == ["assistant"]
+
+
+def unpacked(text: str) -> list[tuple[str, str]]:
+    """The messages, each with who wrote it, in one of the user's that may start with the chat so far from Tern.
+
+    Edited twice, a chat has such a start within the first message of its start.
+    """
+    lines = text.split("\n")
+    if lines[0] != "Prior conversation (context only):":
+        return [("user", text)]
+    said = []
+    try:
+        end = lines.index("End of prior conversation.")
+        for line in lines[1:end]:
+            who, quoted = line.split(": ", 1)
+            told = json.loads(quoted)
+            said += unpacked(told) if who == "User" else [("agent", told)]
+    except ValueError:
+        return [("user", text)]
+    rest = "\n".join(lines[end + 1 :])
+    return [*said, ("user", rest)] if rest else said
+
+
 def prompt_text(params: dict) -> str:
     """The text of a prompt."""
     return "\n".join(b.get("text") or "" for b in params.get("prompt") or [])
@@ -375,6 +401,7 @@ class Proxy:
         self.serial = 0
         self.held = {}  # id of a request moving a session to its model -> the client's answer opening it, the request's params
         self.early = {}  # session whose opening answer is held -> what agy said about it meanwhile
+        self.edited = set()  # sessions of which the edited message is shown next
         self.waiting = []  # turns to send once no other turn runs
         self.calls: dict[
             tuple, None
@@ -961,7 +988,8 @@ class Proxy:
         # agy keeps the prompt of a turn that ran out of quota, and sent again it has the model start over.
         if turn["out"] and not turn["held"]:
             last = str(logged(str(session), "USER_INPUT").get("content") or "")
-            turn["held"] = bool(last) and prompt_text(turn["params"]) in last
+            parts = [b.get("text") or "" for b in turn["params"].get("prompt") or []]
+            turn["held"] = bool(last) and all(part in last for part in parts)
         if turn["out"] and turn["held"]:
             self.resume(turn, [])
         turn["out"] = False
@@ -1006,10 +1034,13 @@ class Proxy:
                     self.watch()
             elif method == "session/prompt" and "id" in message:
                 query = prompt_text(params)
-                if query.strip() == "." and len(params["prompt"]) == 1:
+                # Tern puts the chat so far before a message that was edited, for the model only.
+                hidden = [b for b in params.get("prompt") or [] if for_model(b)]
+                own = [b for b in params.get("prompt") or [] if not for_model(b)]
+                if len(own) == 1 and str(own[0].get("text")).strip() == ".":
                     query = ""  # it says nothing about what matters in the chat
                     go_on = {"type": "text", "text": CONTINUE}
-                    params = {**params, "prompt": [go_on]}
+                    params = {**params, "prompt": [*hidden, go_on]}
                 turn = {
                     "id": message["id"],
                     "params": params,
@@ -1216,6 +1247,14 @@ class Proxy:
                 content = update.get("content")
                 if (
                     update.get("sessionUpdate") == "user_message_chunk"
+                    and session in self.edited
+                ):
+                    # Without an id, Tern would add it to the message before.
+                    self.edited.discard(session)
+                    update.setdefault("messageId", "edited")
+                    line = encode(message)
+                if (
+                    update.get("sessionUpdate") == "user_message_chunk"
                     and isinstance(content, dict)
                     and str(content.get("text")).strip() == CONTINUE
                 ):
@@ -1223,6 +1262,23 @@ class Proxy:
                         "."  # as the user wrote it, in a chat opened again
                     )
                     line = encode(message)
+                elif (
+                    update.get("sessionUpdate") == "user_message_chunk"
+                    and isinstance(content, dict)
+                    and (text := str(content.get("text")))
+                    and (told := unpacked(text)) != [("user", text)]
+                ):
+                    # agy does not keep that this was for the model only, so it would show as one message.
+                    for number, (who, text) in enumerate(told):
+                        chunk = {
+                            "sessionUpdate": f"{who}_message_chunk",
+                            "messageId": f"before-{number}",
+                            "content": {"type": "text", "text": text},
+                        }
+                        shown = {**message, "params": {**params, "update": chunk}}
+                        self.to_client(encode(shown))
+                    self.edited.add(session)
+                    return
                 if update.get("sessionUpdate") == "agent_message_chunk" and isinstance(
                     content := update.get("content"), dict
                 ):
