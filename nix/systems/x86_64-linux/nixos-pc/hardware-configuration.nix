@@ -34,18 +34,14 @@
       }))
     ];
 
-    initrd = {
-      availableKernelModules = [
-        "ahci"
-        "nvme"
-        "sd_mod"
-        "usb_storage"
-        "usbhid"
-        "xhci_pci"
-      ];
-
-      kernelModules = [ "i915" ];
-    };
+    initrd.availableKernelModules = [
+      "ahci"
+      "nvme"
+      "sd_mod"
+      "usb_storage"
+      "usbhid"
+      "xhci_pci"
+    ];
 
     kernel.sysctl = {
       "fs.inotify.max_user_instances" = 2048;
