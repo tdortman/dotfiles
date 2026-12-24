@@ -300,9 +300,6 @@
 
     services.bootvine = {
       enable = true;
-      # kmscon 10.1.3 still reads only kmscon.conf from --configdir, but bootvine assumes
-      # the TOML config for anything newer than 10.1.2 and its kmscon would lose the palette.
-      kmscon.configFormat = "conf";
 
       # Slots of the kmscon palette above.
       settings.colors = {
@@ -313,14 +310,14 @@
         };
 
         password.frame = 1; # pink, the theme's primary
-        stages.current = 7; # text
+        phases.current = 7; # text
 
         timeline = {
-          milestone = 2; # green
+          phase = 2; # green
           queued-bar = 8; # dark grey
         };
 
-        tree.current-stage = 3; # peach
+        tree.current-root-target = 3; # peach
       };
     };
 
