@@ -23,7 +23,7 @@ from pathlib import Path
 
 agy_account = sys.argv[1:]
 fake = Path(__file__).with_name("fake-agy.py")
-A, B = "a@example.com", "b@example.com"
+A, B, C = "a@example.com", "b@example.com", "c@example.com"
 WARNING = "quota reached"
 
 
@@ -101,7 +101,7 @@ def prompt(session, text, before=None):
 class Client:
     """An ACP client of `agy-account run agy acp`."""
 
-    def __init__(self, home, capabilities=None):
+    def __init__(self, home, capabilities=None, load=None):
         self.process = subprocess.Popen(
             [*agy_account, "run", "agy", "acp", "--dangerously-skip-permissions"],
             env=home.env,
@@ -119,9 +119,12 @@ class Client:
         threading.Thread(target=self.read, daemon=True).start()
         params = {"protocolVersion": 1, "clientCapabilities": capabilities or {}}
         self.initialized = self.call("initialize", params)[0]["result"]
-        self.opened = self.call(
-            "session/new", {"cwd": str(home.path), "mcpServers": []}
-        )[0]["result"]
+        opening = {"cwd": str(home.path), "mcpServers": []}
+        if load:
+            self.session = load
+            self.call("session/load", {"sessionId": load, **opening})
+            return
+        self.opened = self.call("session/new", opening)[0]["result"]
         self.session = self.opened["sessionId"]
 
     def read(self):
@@ -218,7 +221,7 @@ def rotates_when_an_account_runs_out():
     assert client.prompt("three")[1] == f"{B} answers turn 3 on m2\n"
 
     listed = home.listed()
-    assert listed[0].startswith(f"  {A}  out of quota") and listed[1] == f"▶ {B}", (
+    assert listed[0] == f"▶ {B}" and listed[1].startswith(f"  {A}  out of quota"), (
         listed
     )
     # It is left alone until the reset time agy named, here in 3h 2m.
@@ -400,21 +403,46 @@ def stays_on_an_account_until_it_runs_out():
     assert client.prompt("two")[1] == f"{B} answers turn 2 on default\n"
     client.close()
     assert home.listed() == [f"  {A}", f"▶ {B}"], home.listed()
-    # So it is in a chat opened later, unless the user sets the order.
-    for order, used in ((None, B), ((A, B), A)):
-        if order:
-            assert home.cli("order", *order).returncode == 0
-        client = Client(home)
-        assert client.prompt("one")[1] == f"{used} answers turn 1 on default\n"
-        client.close()
 
 
-def orders_and_removes_accounts():
+def uses_the_account_with_the_most_quota_left():
+    home = Home()
+    home.login(A, B, C)
+    home.script(left={A: 0.1, B: 0.2, C: 0.4})
+    assert home.listed() == [f"  {C}", f"  {B}", f"▶ {A}"], home.listed()
+    # A new chat starts on the fullest account.
+    client = Client(home)
+    assert client.prompt("one")[1] == f"{C} answers turn 1 on default\n"
+    # It stays there when another has more, and once it runs out goes on where most is left.
+    home.script(left={A: 0.3, B: 0.2, C: 0.1})
+    assert home.listed() == [f"  {A}", f"  {B}", f"▶ {C}"], home.listed()
+    assert client.prompt("two")[1] == f"{C} answers turn 2 on default\n"
+    # An earlier chat opened again stays on the account used last.
+    again = Client(home, load=client.session)
+    client.close()
+    assert again.prompt("three")[1].startswith(f"{C} answers"), again.updates
+    home.script(exhausted=[C])
+    assert f"{A} answers" in again.prompt("four")[1], again.updates
+    again.close()
+
+    # A limit that was reset since it was read counts as full.
+    path = home.path / ".local/share/agy-accounts/state.json"
+    state = json.loads(path.read_text())
+    state["left"] = {
+        A: [["Gemini", "weekly", 60, time.time() + 9000]],
+        B: [["Gemini", "weekly", 90, None], ["Gemini", "5h", 2, time.time() - 1]],
+        C: [],
+    }
+    path.write_text(json.dumps(state))
+    client = Client(home)
+    assert client.prompt("one")[1] == f"{B} answers turn 1 on default\n"
+    client.close()
+
+
+def removes_accounts():
     home = Home()
     home.login(A, B)
-    assert home.cli("order", B).returncode == 1
-    assert home.cli("order", B, A).returncode == 0
-    assert home.listed() == [f"▶ {B}", f"  {A}"], home.listed()
+    assert home.listed() == [f"▶ {A}", f"  {B}"], home.listed()
     assert home.cli("remove", B).returncode == 0
     assert home.listed() == [f"▶ {A}"], home.listed()
     client = Client(home)
@@ -637,6 +665,11 @@ def lists_remaining_quota():
     home.script(exhausted=[A], signed_out=[B])
     listed = home.cli("list").stdout.splitlines()
     lines = [line.rstrip() for line in listed if line]
+    assert lines[:2] == [
+        f"▶ {B}",
+        "    quota unknown: Error: Please sign in to view account usage.",
+    ], lines
+    lines = lines[2:]
     # An empty quota is a cooldown until its reset, so the next prompt goes elsewhere.
     assert lines[0].startswith(f"  {A}  out of quota: Gemini until "), lines
     # One line per limit, each with a bar of what is left, the group named once.
@@ -647,8 +680,6 @@ def lists_remaining_quota():
     assert lines[4].split()[0] == "5h" and lines[4].endswith("100%"), lines
     # The bars start in one column.
     assert lines[1].index("█") == lines[3].index("█"), lines
-    assert lines[5] == f"▶ {B}", lines
-    assert lines[6] == "    quota unknown: Error: Please sign in to view account usage."
     # Each account is asked in a home of its own: the login in use stays.
     assert active.read_bytes() == before
 
@@ -1103,7 +1134,8 @@ for check in (
     returns_to_an_account_whose_cooldown_ended_during_the_turn,
     leaves_agy_alone_without_accounts,
     stays_on_an_account_until_it_runs_out,
-    orders_and_removes_accounts,
+    uses_the_account_with_the_most_quota_left,
+    removes_accounts,
     switches_once_the_other_turns_end,
     keeps_quota_groups_apart,
     lists_remaining_quota,

@@ -12,9 +12,9 @@
 `agy` holds one Google login. While `SSH_TTY` is set it keeps that login in a token file under
 `~/.gemini` instead of the system keyring, so the login of an `agy` process is whichever account's
 token is in that file when the process starts. `login` signs an account in and stores its token;
-`run` starts `agy acp` on the account used last, or once that has no quota left on the first stored one that
-has, and stands between it and the ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
-error names, and goes on in an `agy acp` started on the next account, with the client's sessions
+`run` starts `agy acp` on the account used last, or on the one with the most quota left for a new chat or once
+that one ran out, and stands between it and the ACP client. A turn that ends on a quota error marks its account as exhausted until the reset time the
+error names, and goes on in an `agy acp` started on the account that now has the most left, with the client's sessions
 resumed in it, once no other turn runs on the old one. `agy` stops all subagents when it ends, and leaves it
 to the model to wake them, so `run` opens those that were at work itself and has each go on. A turn that no
 account has quota for waits until one has, and then goes on in the same way. While the client shows quota,
@@ -198,6 +198,36 @@ def mark_key(email: str, group: str) -> str:
 def restore(state: dict, email: str) -> None:
     for group in (GEMINI, THIRD_PARTY):
         state["exhausted"].pop(mark_key(email, group), None)
+    state.get("left", {}).pop(email, None)
+
+
+def left(state: dict, email: str, group: str) -> int:
+    """The percent left of an account's tightest limit for a group, as last read. A limit that was reset since is full.
+    An account never asked counts as full, one that could not be asked as empty."""
+    limits = state.get("left", {}).get(email)
+    if limits is None:
+        return 100
+    now = time.time()
+    return min(
+        (
+            100 if until and until <= now else percent
+            for name, _, percent, until in limits
+            if name == group
+        ),
+        default=0,
+    )
+
+
+def ranked(state: dict, group: str = GEMINI) -> list[str]:
+    """The accounts in the order they are used: the most quota left first, then those without by when it is back."""
+    now, marks = time.time(), state["exhausted"]
+    return sorted(
+        state["order"],
+        key=lambda email: (
+            max(marks.get(mark_key(email, group), 0), now),
+            -left(state, email, group),
+        ),
+    )
 
 
 def clock(until: float) -> str:
@@ -209,15 +239,13 @@ def clock(until: float) -> str:
 def pick(
     state: dict, exclude=(), group: str = GEMINI, stay: str | None = None
 ) -> str | None:
-    """The account to `stay` on if it has quota left, else the first that has, else the one whose quota comes back
+    """The account to `stay` on if it has quota left, else the one with the most, else the one whose quota comes back
     first. Another account has none of a chat in its cache, and reads all of it again at full price."""
-    now, marks = time.time(), state["exhausted"]
-    rest = [email for email in state["order"] if email not in exclude]
-    if not rest:
-        return None
-    if stay and stay in rest and marks.get(mark_key(stay, group), 0) <= now:
+    rest = [email for email in ranked(state, group) if email not in exclude]
+    until = state["exhausted"].get(mark_key(stay, group), 0) if stay else 0
+    if stay in rest and until <= time.time():
         return stay
-    return min(rest, key=lambda email: max(marks.get(mark_key(email, group), 0), now))
+    return rest[0] if rest else None
 
 
 def mark(email: str, group: str, seconds: int = COOLDOWN) -> None:
@@ -812,7 +840,7 @@ class Proxy:
                 limits, resets = usage(email)
             except OSError:
                 limits, resets = "", {}  # the account was removed meanwhile
-            learn({email: resets})
+            learn({email: (limits, resets)})
             pools = [] if isinstance(limits, str) else quota_pools(limits, group)
             with self.lock:
                 if request is not None:
@@ -969,6 +997,13 @@ class Proxy:
                 self.report(message["id"])
                 return
             elif method in OPENING and "id" in message:
+                if method == "session/new" and not (self.sessions or self.opening):
+                    # No account has any of a new chat in its cache yet.
+                    group = quota_group(MODEL)
+                    with locked():
+                        want = pick(load(), group=group)
+                    if want not in (None, self.bound):
+                        self.move(want, group)
                 self.opening[message["id"]] = params
             elif method in SETTINGS and entry:
                 entry["settings"][method, str(params.get("configId"))] = (
@@ -1294,7 +1329,7 @@ def fail(message: str) -> typer.Exit:
 
 @app.command()
 def login() -> None:
-    """Sign a Google account in and store it after the accounts already stored."""
+    """Sign a Google account in and store it."""
     with locked():
         used = keep(load())
     code = subprocess.call(["agy", "acp", "--login"], env={**os.environ, **FILE_AUTH})
@@ -1425,11 +1460,16 @@ def usage(email: str) -> tuple[list[Limit] | str, dict[str, float | None]]:
     return limits, resets
 
 
-def learn(quotas: dict[str, dict[str, float | None]]) -> dict:
-    """Sets the cooldowns to what agy reports: until the reset of an empty quota, none for one with quota left."""
+def learn(quotas: dict[str, tuple[list[Limit] | str, dict[str, float | None]]]) -> dict:
+    """Keeps what `usage` said of accounts, and sets their cooldowns to it: until the reset of an empty quota, none
+    for one with quota left."""
     with locked():
         state = load()
-        for email, resets in quotas.items():
+        for email, (limits, resets) in quotas.items():
+            if email not in state["order"]:
+                continue
+            known = [] if isinstance(limits, str) else limits
+            state.setdefault("left", {})[email] = known
             for group, until in resets.items():
                 if until is None:
                     state["exhausted"].pop(mark_key(email, group), None)
@@ -1440,13 +1480,15 @@ def learn(quotas: dict[str, dict[str, float | None]]) -> dict:
 
 
 def survey() -> tuple[dict, dict]:
-    """Asks every account for its quota, which sets the cooldowns: the state, and what `usage` said of each."""
+    """Asks every account for its quota, which sets the cooldowns: the state, and what `usage` said of each, in the
+    order the accounts are used."""
     with locked():
         state = load()
         keep(state)
     with concurrent.futures.ThreadPoolExecutor() as pool:
         quotas = dict(zip(state["order"], pool.map(usage, state["order"]), strict=True))
-    return learn({email: resets for email, (_, resets) in quotas.items()}), quotas
+    state = learn(quotas)
+    return state, {email: quotas[email] for email in ranked(state) if email in quotas}
 
 
 def resets_at(until: float) -> tuple[str, str]:
@@ -1472,8 +1514,7 @@ def dialog(state: dict, quotas: dict, current: str) -> dict:
     """What the plugin agy-usage draws."""
     windows = {"5h": "5 Hour", "weekly": "Weekly"}
     accounts = []
-    for email in state["order"]:
-        limits, _ = quotas.get(email, ([], {}))
+    for email, (limits, _) in quotas.items():
         rows = [] if isinstance(limits, str) else limits
         name, _, domain = email.partition("@")
         shown = []
@@ -1579,8 +1620,8 @@ def print_dialog(current: str = "") -> None:
 
 @app.command("list")
 def list_accounts() -> None:
-    """List the stored accounts in the order they are used, with the quota each has left, and update their
-    cooldowns. ▶ marks the one the next Gemini prompt goes to."""
+    """List the stored accounts, the one with the most Gemini quota left first, and update their cooldowns. ▶ marks
+    the one in use, which an open chat stays on until it runs out."""
     state, quotas = survey()
     now, chosen = time.time(), pick(state, stay=account(ACTIVE))
     console = Console()
@@ -1630,22 +1671,6 @@ def limit_table(limits: list[Limit]) -> Table:
         )
         last = group
     return table
-
-
-@app.command()
-def order(
-    emails: Annotated[
-        list[str], typer.Argument(help="Every stored account, first to use first.")
-    ],
-) -> None:
-    """Set the order the accounts are used in. Open chats stay on theirs until it runs out, new ones start on the first."""
-    with locked():
-        state = load()
-        if sorted(emails) != sorted(state["order"]):
-            raise fail("name every stored account once: " + " ".join(state["order"]))
-        state["order"] = emails
-        save(state)
-        activate(state, pick(state) or emails[0])
 
 
 @app.command()
@@ -1769,7 +1794,7 @@ def run(
         list[str], typer.Argument(help="The ACP agent to run: `agy acp` and its flags.")
     ],
 ) -> None:
-    """Run `agy acp` on a stored account and move its sessions to the next account when one runs out of quota."""
+    """Run `agy acp` on a stored account and move its sessions to the one with the most quota left when it runs out."""
     with locked():
         email = pick(load(), group=quota_group(MODEL), stay=account(ACTIVE))
     if email is None:

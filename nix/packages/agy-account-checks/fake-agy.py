@@ -266,7 +266,11 @@ def usage():
     reset = (datetime.datetime.now(datetime.UTC) + later).isoformat()
     gemini = [
         {"window": "weekly", "remaining_fraction": 0.4268, "reset_time": reset},
-        {"window": "5h", "remaining_fraction": 0.5, "reset_time": reset},
+        {
+            "window": "5h",
+            "remaining_fraction": script.get("left", {}).get(email, 0.5),
+            "reset_time": reset,
+        },
     ]
     other = [{"window": w, "remaining_fraction": 1.0} for w in ("weekly", "5h")]
     for group, empty in ((gemini, email in exhausted), (other, third_party)):
