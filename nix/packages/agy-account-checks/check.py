@@ -211,7 +211,7 @@ def rotates_when_an_account_runs_out():
     home.script(exhausted=[A])
     response, said = client.prompt("two")
     assert response["result"] == {"stopReason": "end_turn"}, response
-    assert WARNING in said and f"{A} is out of quota, continuing on {B}." in said, said
+    assert WARNING in said and "Continuing on b: a is out of quota." in said, said
     # The session and the model the client chose moved to the other account with the prompt.
     assert said.endswith(f"{B} answers turn 2 on m2\n"), said
     # The store keeps the token as the first account's agy last refreshed it.
@@ -231,7 +231,7 @@ def rotates_when_an_account_runs_out():
     # With every account out of quota each is asked once, and the turn waits for one until it is stopped.
     home.script(exhausted=[A, B])
     four = client.send("session/prompt", prompt(client.session, "four"))
-    said = client.said_until("No account is left. This goes on by itself ")
+    said = client.said_until("No account is left, going on by itself ")
     assert said.count(WARNING) == 2 and "answers" not in said, said
     client.notify("session/cancel", {"sessionId": client.session})
     ended = client.receive()
@@ -258,7 +258,7 @@ def has_subagents_go_on_after_a_switch():
     assert response["result"] == {"stopReason": "end_turn"}, response
     # The chat goes on instead of starting over, and nothing the subagents say gets into it.
     assert f"{B} goes on sub-busy sub-empty\n" in said, said
-    assert f"{B} is out of quota, continuing on {c}." in said, said
+    assert "Continuing on c: b is out of quota." in said, said
     assert said.endswith(f"{c} goes on sub-busy sub-empty\n"), said
     assert said.count(WARNING) == 1, said
     # A call that its `agy` can no longer end does not stay at work.
@@ -294,7 +294,7 @@ def goes_on_once_quota_is_back():
         home.script(exhausted=[A, B])
         client = Client(home)
         turn = client.send("session/prompt", prompt(client.session, "team"))
-        client.said_until("No account is left. ")
+        client.said_until("No account is left, ")
         prompts = home.path / "fake-agy-prompts.jsonl"
         prompts.unlink(missing_ok=True)
         # It says so once, and asks no account meanwhile.
@@ -304,7 +304,7 @@ def goes_on_once_quota_is_back():
         home.script()
         home.lapse(back)
         said = client.said_until("goes on")
-        assert f"Quota is back, continuing on {back}." in said, said
+        assert f"Continuing on {back[0]}: Quota is back." in said, said
         assert said.endswith(f"{back} goes on sub-busy sub-empty\n"), said
         assert client.receive()["id"] == turn
         asked = [json.loads(line)[:2] for line in prompts.read_text().splitlines()]
@@ -322,9 +322,9 @@ def skips_an_account_that_cannot_resume():
 
     home.script(exhausted=[A], signed_out=[B])
     turn = client.send("session/prompt", prompt(client.session, "two"))
-    said = client.said_until("No account is left. ")
+    said = client.said_until("No account is left, ")
     assert WARNING in said and "answers" not in said, said
-    assert f"{B} could not resume the session (Authentication required)" in said, said
+    assert "b could not resume the session (Authentication required)" in said, said
 
     # Its sign-in is back: the session is resumed in it, though its process already runs.
     home.script(exhausted=[A])
@@ -379,7 +379,7 @@ def returns_to_an_account_whose_cooldown_ended_during_the_turn():
     home.script(exhausted=[A], outlasts=B)
     response, said = client.prompt("one")
     assert response["result"] == {"stopReason": "end_turn"}, response
-    assert f"{B} is out of quota, continuing on {A}." in said, said
+    assert "Continuing on a: b is out of quota." in said, said
     assert said.endswith(f"{A} answers turn 1 on default\n"), said
     client.close()
 
@@ -462,7 +462,7 @@ def waiting_client():
     waiting = client.send("session/prompt", prompt(other, "two"))
     assert WARNING in client.said()
     note = client.said()
-    assert f"Continuing on {B} once the other running turns end." in note, note
+    assert "Continuing on b once the other running turns end: " in note, note
     return client, other, held, waiting
 
 
@@ -471,7 +471,7 @@ def switches_once_the_other_turns_end():
     client.notify("session/cancel", {"sessionId": client.session})
     ended = client.receive()
     assert ended["id"] == held and ended["result"]["stopReason"] == "cancelled", ended
-    assert f"continuing on {B}." in client.said()
+    assert "Continuing on b: " in client.said()
     assert client.said() == f"{B} answers turn 1 on default\n"
     assert client.receive()["id"] == waiting
     client.close()
@@ -750,9 +750,10 @@ def tells_tern_about_the_account_and_quota():
     status = client.extension("_auth/status_update")["authStatus"]
     assert status["account"]["email"] == B, status
     notice = client.receive()["params"]["update"]
-    assert (
-        notice["sessionUpdate"] == "notice" and f"continuing on {B}" in notice["title"]
-    )
+    # The title holds one account, as Tern cuts it off after a line. What happened wraps under it.
+    assert notice["sessionUpdate"] == "notice", notice
+    assert notice["title"] == "Continuing on b", notice
+    assert notice["description"] == "a is out of quota.", notice
     assert client.said() == f"{B} answers turn 1 on default\n"
     assert client.receive()["result"] == {"stopReason": "end_turn"}
     pushed = client.extension("quota/status_update")["pools"]

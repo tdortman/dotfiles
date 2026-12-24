@@ -182,6 +182,11 @@ def activate(state: dict, email: str) -> None:
         write(ACTIVE, token(email).read_bytes())
 
 
+def short(email: str) -> str:
+    """An account's name as Tern shows it. A whole address in a notice would be drawn as a link."""
+    return email.split("@")[0]
+
+
 def quota_group(model: str | None) -> str:
     """The quota a model draws on: agy has one for Gemini and one for Claude and GPT."""
     # shortcut: the session's model decides, so a subagent running out on the other group's model is
@@ -585,8 +590,8 @@ class Proxy:
         self.trims = False
         self.say(
             session,
-            f"Spotlight cannot trim chats of agy {self.version}: {problem}. "
-            "If agy was just updated, have an agent fix how ~/.local/share/agy-spotlight/shaper.ts reads its chats.",
+            f"Spotlight cannot trim chats of agy {self.version}",
+            f"{problem}. If agy was just updated, have an agent fix how ~/.local/share/agy-spotlight/shaper.ts reads its chats.",
         )
 
     def check(self, session: str | None) -> None:
@@ -610,14 +615,14 @@ class Proxy:
         done = self.shape({"conversation": session, "target": TARGET, "query": query})
         if problem := done.get("error"):
             if turn["asked"]:
-                self.say(session, f"The chat stays as it is: {problem}")
+                self.say(session, "The chat stays as it is", problem)
             else:
                 self.give_up(session, problem)
         else:
             size = f"{done['before'] // 1000}K to {done['after'] // 1000}K tokens"
             # Without Spotlight omp ranks by rules of its own.
             by = "Spotlight" if done["ranked"] else "omp, without Spotlight,"
-            self.say(session, f"{by} trimmed the chat from {size}.", "info")
+            self.say(session, f"{by} trimmed the chat from {size}", severity="info")
         error = self.switch(self.bound)
         if error is not None:
             self.resumed = False
@@ -807,12 +812,21 @@ class Proxy:
                 if self.quota_asked:
                     self.report()
 
-    def say(self, session: str | None, text: str, severity: str = "warning") -> None:
+    def say(
+        self,
+        session: str | None,
+        title: str,
+        detail: str = "",
+        severity: str = "warning",
+    ) -> None:
         """Shows the client a note of agy-account's own in a session: as a notice, which is no part of the
-        reply, else as text in it."""
+        reply, else as text in it. Tern cuts a title off after one line, and wraps the detail under it."""
         if self.notices:
-            update = {"sessionUpdate": "notice", "severity": severity, "title": text}
+            update = {"sessionUpdate": "notice", "severity": severity, "title": title}
+            if detail:
+                update["description"] = detail
         else:
+            text = f"{title}: {detail}" if detail else f"{title}."
             update = {
                 "sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": f"\n\n> {text}\n\n"},
@@ -824,7 +838,7 @@ class Proxy:
         """Tells the client which account is in use."""
         status = {
             "kind": "account",
-            "label": self.bound.split("@")[0],
+            "label": short(self.bound),
             "account": {"email": self.bound},
         }
         params = {"authStatus": status}
@@ -913,13 +927,12 @@ class Proxy:
                 if turn["out"]:
                     if not turn["resting"]:
                         turn["resting"] = True
+                        back = min(marks[mark_key(e, group)] for e in out)
                         self.say(
                             session,
-                            "{}. No account is left. This goes on by itself {}, or sooner if an account has quota "
-                            "before that. Stop the turn to not wait.".format(
-                                " and ".join(turn["notes"]),
-                                clock(min(marks[mark_key(e, group)] for e in out)),
-                            ),
+                            f"No account is left, going on by itself {clock(back)}",
+                            "{}. It goes on sooner if an account has quota before that. Stop the turn to not "
+                            "wait.".format(" and ".join(turn["notes"])),
                         )
                     self.waiting.append(turn)
                     return
@@ -927,9 +940,10 @@ class Proxy:
                     first = min(state["order"], key=lambda e: marks[mark_key(e, group)])
                     self.say(
                         session,
-                        "{}. No account is left. {} is tried again first, {}.".format(
+                        "No account is left",
+                        "{}. {} is tried again first, {}.".format(
                             " and ".join(turn["notes"]),
-                            first,
+                            short(first),
                             clock(marks[mark_key(first, group)]),
                         ),
                     )
@@ -944,9 +958,8 @@ class Proxy:
                     turn["waiting"] = True
                     self.say(
                         session,
-                        "{}. Continuing on {} once the other running turns end.".format(
-                            " and ".join(turn["notes"]), want
-                        ),
+                        f"Continuing on {short(want)} once the other running turns end",
+                        "{}.".format(" and ".join(turn["notes"])),
                     )
                 self.waiting.append(turn)
                 return
@@ -956,7 +969,7 @@ class Proxy:
             turn["tried"].add(want)
             turn["notes"].append(
                 "{} could not resume the session ({})".format(
-                    want, error.get("message")
+                    short(want), error.get("message")
                 )
             )
             turn["failure"] = turn["failure"] or encode(
@@ -965,9 +978,11 @@ class Proxy:
         if turn["notes"]:
             self.say(
                 session,
-                "{}, continuing on {}.".format(" and ".join(turn["notes"]), self.bound),
+                f"Continuing on {short(self.bound)}",
+                "{}.".format(" and ".join(turn["notes"])),
                 "info",
             )
+            turn["notes"] = []
         # agy keeps the prompt of a turn that ran out of quota, and sent again it has the model start over.
         if turn["out"] and not turn["held"]:
             last = str(logged(str(session), "USER_INPUT").get("content") or "")
@@ -1204,7 +1219,7 @@ class Proxy:
                         woken["out"] = None
                     mark(self.bound, turn["group"], cooldown)
                     turn["tried"].add(self.bound)
-                    turn["notes"].append(f"{self.bound} is out of quota")
+                    turn["notes"].append(f"{short(self.bound)} is out of quota")
                     turn["failure"] = line
                     self.dispatch(turn)
                     return
