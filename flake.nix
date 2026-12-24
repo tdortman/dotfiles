@@ -30,6 +30,7 @@
       homes.modules = with inputs; [
         agent-sandbox.homeModules.agent-sandbox
         plasma-manager.homeModules.plasma-manager
+        sonora.homeModules.default
         voxtype.homeManagerModules.default
       ];
 
@@ -302,6 +303,9 @@
 
       url = "github:anntnzrb/snowfall-lib";
     };
+
+    # No nixpkgs.follows: sonora.cachix.org only has builds against its own pin.
+    sonora.url = "github:sonorahq/sonora/stable";
 
     spicetify-nix = {
       inputs.nixpkgs.follows = "nixpkgs";

@@ -1,4 +1,4 @@
-const targetApps = new Set(["discord", "spotify"]);
+const targetApps = new Set(["discord", "sonora", "spotify"]);
 
 function isOnCurrentDesktop(window) {
     return window.onAllDesktops || window.desktops.includes(workspace.currentDesktop);

@@ -213,8 +213,6 @@
       user = config.custom.common.username;
     };
 
-    spicetify.enable = true;
-
     vpn-run = {
       enable = true;
       allowedUsers = [ config.custom.common.username ];

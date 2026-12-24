@@ -5,7 +5,7 @@
 }:
 
 {
-  options.custom.auto-minimize-covered.enable = lib.mkEnableOption "minimizing fully covered Discord and Spotify windows";
+  options.custom.auto-minimize-covered.enable = lib.mkEnableOption "minimizing fully covered Discord, Sonora and Spotify windows";
 
   config = lib.mkIf config.custom.auto-minimize-covered.enable {
     programs.plasma.configFile.kwinrc.Plugins.auto-minimize-coveredEnabled = true;
