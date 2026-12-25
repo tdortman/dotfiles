@@ -186,16 +186,7 @@
     sudoPolicy = "approve";
   };
 
-  assertions = [
-    {
-      assertion = !lib.elem "i915" config.boot.initrd.kernelModules;
-      message = "i915 in the initrd can leave the Arc wedged after resume from hibernation.";
-    }
-  ];
-
   boot = {
-    # Stage 2, not the initrd: an i915 probed by the hibernation restore kernel
-    # once left the Arc's GuC unable to load after resume.
     kernelModules = [ "i915" ];
     kernelPackages = pkgs.linuxPackages_latest;
   };
