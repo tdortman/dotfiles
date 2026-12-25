@@ -271,8 +271,12 @@
     nixpkgs-temp.url = "github:NixOS/nixpkgs/pull/540416/head";
 
     omp = {
-      inputs.bun2nix.inputs.treefmt-nix.follows = "treefmt-nix";
-      url = "github:bjin/oh-my-pi.nix";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        nixpkgs-darwin-x64.follows = "nixpkgs";
+      };
+
+      url = "github:can1357/oh-my-pi/nix-release";
     };
 
     pedantix = {

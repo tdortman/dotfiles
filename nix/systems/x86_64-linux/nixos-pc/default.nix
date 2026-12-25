@@ -130,7 +130,7 @@
           ];
         }
         {
-          package = inputs.omp.packages.${system}.default;
+          package = pkgs.omp;
 
           launchHook =
             let

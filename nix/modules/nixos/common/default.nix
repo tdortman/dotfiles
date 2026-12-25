@@ -185,7 +185,6 @@
           "https://cache.numtide.com"
           "https://agent-sandbox.cachix.org"
           "https://codex-desktop-linux.cachix.org"
-          "https://oh-my-pi.cachix.org"
           "https://sonora.cachix.org"
           "https://tdortman.cachix.org"
         ];
@@ -197,7 +196,6 @@
           "niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g="
           "agent-sandbox.cachix.org-1:0JF7V81BKgnzH+l5kDOMKq+/BM+fdB0SugQeMZv4xEc="
           "codex-desktop-linux.cachix.org-1:nX/xy6AdK9hQE24A8ALGjkCKj2ObFmcnemiL5Cid4nk="
-          "oh-my-pi.cachix.org-1:FRLFzcZnCIB2GfSpDkgHsl8uGa1zDrx1F+bBlVIy7Wo="
           "sonora.cachix.org-1:qbPeDsvZPbwUWHpQS5Oe0bjz5oHAVscHem+MCzwrc9Q="
           "tdortman.cachix.org-1:dDI2moEGutVCjPz1osp4Qwq8Nczq8Bc7BOsvADJJ/oE="
         ];
