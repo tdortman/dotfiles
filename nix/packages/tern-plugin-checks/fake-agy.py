@@ -232,6 +232,22 @@ def turn():
         (32, "~500", "read_file", {"Path": "/a.txt"}),
         (33, "~400", "read_file", {"Path": "/b.txt"}),
     )
+    broken = {"toolCallId": "call_41", "name": "run_command", "kind": "execute"}
+    broken["rawInput"] = {"CommandLine": "make", "toolSummary": "Break it"}
+    started = {"sessionUpdate": "tool_call", "status": "in_progress"}
+    update({**started, "title": "Run run_command", **broken})
+    result = {
+        "type": "content",
+        "content": {"type": "text", "text": "starting\n\x1b[31mno rule\x1b[0m\n"},
+    }
+    update(
+        {
+            "sessionUpdate": "tool_call_update",
+            "status": "failed",
+            "content": [result],
+            **broken,
+        }
+    )
     failed()
     update(
         {

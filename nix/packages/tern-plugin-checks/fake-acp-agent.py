@@ -1,7 +1,8 @@
 """An ACP agent that answers every prompt with the same scripted turn, for the plugin checks.
 
-The turn runs a command, reads a file, searches, calls a tool Tern has no card for, hands
-work to a subagent that runs a command of its own, and ends in a form of two questions,
+The turn runs a command, reads a file, searches, calls a tool Tern has no card for, runs a
+command that fails, hands work to a subagent that runs a command of its own, starts a
+command that runs until the form is answered, and ends in that form of two questions,
 each a choice followed by a free-form answer under the keys Antigravity uses (`q1`,
 `q1_other`). The prompt ends when Tern answers the form.
 """
@@ -34,7 +35,7 @@ def say(session, value):
     )
 
 
-def tool(session, call, kind, title, raw, output, name=None):
+def tool(session, call, kind, title, raw, output, name=None, status="completed"):
     started = {
         "sessionUpdate": "tool_call",
         "toolCallId": call,
@@ -46,12 +47,14 @@ def tool(session, call, kind, title, raw, output, name=None):
     if name:
         started["name"] = name
     update(session, started)
+    if output is None:
+        return
     update(
         session,
         {
             "sessionUpdate": "tool_call_update",
             "toolCallId": call,
-            "status": "completed",
+            "status": status,
             "content": [{"type": "content", "content": text(output)}],
         },
     )
@@ -84,6 +87,15 @@ def turn(session):
         "3 results",
     )
     tool(session, "lookup", "other", "lookup", {"key": "value"}, "done", name="lookup")
+    tool(
+        session,
+        "break",
+        "execute",
+        "make",
+        {"command": "make", "description": "Build it"},
+        "make: starting\nmake: no rule",
+        status="failed",
+    )
     child = "subagent"
     update(
         session,
@@ -113,6 +125,8 @@ def turn(session):
     update(
         session, {"sessionUpdate": "subagent_update", "sessionId": child, "state": idle}
     )
+    waiting = {"command": "sleep 600", "description": "Wait for it"}
+    tool(session, "wait", "execute", "sleep 600", waiting, None)
     say(session, "Two questions before I continue.")
     send(
         {
@@ -175,5 +189,7 @@ for line in sys.stdin:
     elif method and ident is not None:
         send({"id": ident, "error": {"code": -32601, "message": "method not found"}})
     elif ident == FORM and asking is not None:
+        done = {"toolCallId": "wait", "status": "completed"}
+        update("main", {"sessionUpdate": "tool_call_update", **done})
         send({"id": asking, "result": {"stopReason": "end_turn"}})
         asking = None

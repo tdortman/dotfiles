@@ -1,62 +1,111 @@
+-- omp's `display.toolActivity: concise` for the other chats: each call is one row, also while it runs, with what it is
+-- for and nothing of its command, facts or output, and a click opens the card.
 local concise = [[
-/*
- * Every chat but omp's is an ACP agent's. A call under Fold work is drawn by
- * its fold, as a row or as the card that row opens, and stays as Tern has it.
- */
-:is(.sf-main:not([data-app="omp"]), .sf-main:not([data-app="omp"]) .sf-agent-kids)
-  > .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled):not(.sf-work) {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
+:is(.sf-main:not([data-app="omp"]), .sf-main:not([data-app="omp"]) .sf-agent-kids) {
+  /*
+   * Tern opens an edit while it is written, so there it is the open one that is a row, and a click shows its preview.
+   * A call opened from its line under Fold work stays as Tern has it.
+   */
+  > .sf-tool.collapsible:not(.sf-work-open):is(
+      .collapsed:not(:is([data-role="omp.tool.edit"], [data-role="omp.tool.write"]):is(.st-running, .st-pending)),
+      :is([data-role="omp.tool.edit"], [data-role="omp.tool.write"]):is(.st-running, .st-pending):not(.collapsed)
+    ) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
 
-  /* Rows sit closer than the cards they stand in for. */
-  + .sf-tool.collapsible.collapsed:is(.st-done, .st-error, .st-cancelled):not(.sf-work) {
-    margin-top: -10px;
-  }
-
-  > :is(.sf-tool-body, .sf-tool-more) {
-    display: none;
-  }
-
-  /* A Bash card without a summary has an empty header, so its command stands in from the body. */
-  &[data-role="omp.tool.bash"]:has([data-role="omp.tool.bash.command"]):not(:has(> .sf-tool-head .sf-tool-target)) {
-    position: relative;
-    /* The conversation line through the command belongs to an open card. */
-    --line-rest: transparent;
-
-    > .sf-tool-body {
-      position: absolute;
-      inset: 0 7em 0 4.65em;
-      display: flex;
-      justify-content: center;
-      pointer-events: none;
-      overflow: hidden;
-      margin: 0;
-      padding: 0;
+    /* The calls of a reply have no gap between them. */
+    &:not(.sf-work) + .sf-tool.collapsible.collapsed:not(.sf-work) {
+      margin-top: -20px;
     }
 
-    .sf-tool-body > :not([data-role="omp.run"]),
-    [data-role="omp.run"] > :not([data-role="omp.tool.bash.command"]),
-    .sf-code-more,
-    .sf-ln ~ .sf-ln {
+    > :is(.sf-tool-body, .sf-tool-more) {
       display: none;
     }
 
-    [data-role="omp.run"],
-    [data-role="omp.tool.bash.command"],
-    .sf-code-body {
-      background: none;
-      border: 0;
-      box-shadow: none;
-      padding: 0;
+    > .sf-tool-head {
+      min-height: 24px;
+      margin: 0 -4px;
+      padding: 0 4px;
+      border-radius: 6px;
+
+      > .sf-tool-copy,
+      :is(.sf-tool-meta, .sf-tool-language, .sf-badge) {
+        display: none;
+      }
+
+      > .sf-tool-st:not(:empty) {
+        display: grid;
+      }
     }
 
-    .sf-lt {
-      display: block;
-      padding-left: 8px;
-      white-space: pre;
-      overflow: hidden;
-      text-overflow: ellipsis;
+    /* As in omp, a failed call says why: the last line of what it reported. */
+    &.st-error :is(.sf-tool-target, .sf-lt)::after {
+      content: var(--failure);
+    }
+
+    /* omp has a row of its own for a file that is read, and plain words for the rest. */
+    &:not([data-role="omp.tool.read"]) .sf-tool-target {
+      font: 400 13px var(--sans);
+      color: var(--t2);
+
+      :is(.dir, .name, .ln, .cmd, .flag, .str, .var, .op) {
+        font-weight: 400;
+        color: inherit;
+      }
+
+      .q {
+        display: none;
+      }
+    }
+
+    /* A Bash card without a summary has an empty header, so its command stands in from the body. */
+    &[data-role="omp.tool.bash"]:has([data-role="omp.tool.bash.command"]):not(:has(> .sf-tool-head .sf-tool-target)) {
+      position: relative;
+      /* The conversation line through the command belongs to an open card. */
+      --line-rest: transparent;
+
+      > .sf-tool-body {
+        position: absolute;
+        inset: 0 80px 0 60px;
+        display: flex;
+        justify-content: center;
+        pointer-events: none;
+        overflow: hidden;
+        margin: 0;
+        padding: 0;
+      }
+
+      .sf-tool-body > :not([data-role="omp.run"]),
+      [data-role="omp.run"] > :not([data-role="omp.tool.bash.command"]),
+      .sf-code-more,
+      .sf-ln ~ .sf-ln {
+        display: none;
+      }
+
+      [data-role="omp.run"],
+      [data-role="omp.tool.bash.command"],
+      .sf-code-body {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: none;
+        box-shadow: none;
+      }
+
+      .sf-lt {
+        display: block;
+        overflow: hidden;
+        font: 400 13px var(--sans);
+        white-space: pre;
+        text-overflow: ellipsis;
+        color: var(--t2);
+
+        * {
+          font: inherit;
+          color: inherit;
+        }
+      }
     }
   }
 }
@@ -195,12 +244,24 @@ local function star_call(id: string, saved: number, note: string): string
 end
 
 local function star_run(id: string, saved: number): string
-	local block = `[data-id$="{id}"]`
-	-- The hidden block before the header of a run, or in a subagent the first call after it.
+	-- A run of a subagent that starts with a thought has the subagent's id before that of the thought, which others share.
+	local subagent, thought = string.match(id, "^(%S+) (%S+)$")
+	local block = `[data-id$="{thought or id}"]`
+	-- The hidden block before the header of a run, or in a subagent the first block after it.
 	local head = if string.sub(id, -11) == "/compaction"
 		then `{block} + .sf-work-head`
 		else `.sf-work-head:has(~ {block}):not(:has(~ .sf-work-head ~ {block}))`
+	if subagent then
+		head = `.tv:has(.sf-tray-card.viewed[data-id$="{subagent}"]) {head}`
+	end
 	return `{head} \{ {words(saved)} }\n{shows(head)}`
+end
+
+-- What the row of a failed call ends in.
+local function name_failure(id: string, line: string): string
+	local call = `.sf-tool[data-id$="{id}"]`
+	line = string.gsub(line, '["\\]', "\\%0")
+	return `{call} > .sf-tool-head, {call}[data-role="omp.tool.bash"] > .sf-tool-body \{ --failure: " — {line}"; }\n`
 end
 
 local seen = "" -- the names of the files that were read
@@ -215,7 +276,7 @@ local function show_stars(): boolean
 	if now == seen then
 		return false
 	end
-	local calls, runs = {}, {}
+	local calls, runs, failures = {}, {}, {}
 	for _, name in names do
 		if string.sub(name, -5) == ".json" then
 			local read, text = pcall(tern.fs.read, stars .. "/" .. name)
@@ -237,6 +298,10 @@ local function show_stars(): boolean
 			for id, saved in told.runs do
 				table.insert(runs, star_run(id, saved))
 			end
+			-- A shim that started before it told failures runs until its chat ends.
+			for id, line in told.failures or {} do
+				table.insert(failures, name_failure(id, line))
+			end
 		end
 	end
 	if #calls > 0 then
@@ -247,6 +312,7 @@ local function show_stars(): boolean
 		return true
 	end
 	tern.css("runs", table.concat(runs))
+	tern.css("failures", table.concat(failures))
 	seen = now
 	return false
 end

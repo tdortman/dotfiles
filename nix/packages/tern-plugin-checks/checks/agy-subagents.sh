@@ -11,11 +11,10 @@ set -euo pipefail
 source "$(dirname "$0")/../lib.sh"
 
 # Tern gives a pane a home of its own; the shim and the agent must share the one the agent
-# writes its conversations to. The shim finds its Python on PATH, which a Tern without a
-# login shell to ask does not pass on.
-jq --null-input --arg bash "$SHELL" --arg shim "$3" --arg python "$(command -v python3)" \
-  --arg agent "$here/fake-agy.py" --arg home "$work/home" --arg path "$PATH" \
-  '{agents: {custom: [{id: "agy-shim", name: "Agy", command: $bash, args: [$shim, $python, $agent], env: {HOME: $home, PATH: $path}}]}}' \
+# writes its conversations to.
+jq --null-input --arg shim "$3" --arg python "$(command -v python3)" \
+  --arg agent "$here/fake-agy.py" --arg home "$work/home" \
+  '{agents: {custom: [{id: "agy-shim", name: "Agy", command: $python, args: ["-u", $shim, $python, $agent], env: {HOME: $home}}]}}' \
   >"$TERN_CONFIG_DIR/settings.json"
 
 # said TEXT: Tern draws TEXT as the whole text of something.
@@ -83,7 +82,7 @@ breakdown() {
   fi
   ctl move $((left + width / 2)) $((top + height / 2)) >/dev/null
   ctl wait 500 >/dev/null
-  charted || fail "the pointer on the star of $1 does not show the chart"
+  wait_for "the pointer on the star of $1 does not show the chart" ".sf-work-row > .sf-work-spot" charted
 }
 # The rows move while the turn's end settles.
 ctl wait 1000 >/dev/null
@@ -95,6 +94,8 @@ fi
 [[ $(shown ".sf-work-head > .sf-work-spot") == 1 ]] || fail "not just the header of the two calls has a star"
 saved=$(jq --compact-output '[.calls[][0]], [.runs[]]' "$HOME"/.cache/agy-stars/*.json | tr '\n' ' ')
 [[ $saved == '[1100,2200,1100,2200,900] [3300,4200] ' ]] || fail "the savings are not those of the calls: $saved"
+failures=$(jq --compact-output .failures "$HOME"/.cache/agy-stars/*.json)
+[[ $failures == '{"call_41":"no rule"}' ]] || fail "the failed calls do not say why: $failures"
 # As in omp, the line of the worker says what it is for, and a subagent that is done what it took.
 ctl tree .sf-work-row | jq --exit-status 'any(.nodes[]; .text | contains("Port the parser"))' >/dev/null ||
   fail "the line of the worker does not say what its plan is about"
@@ -192,7 +193,7 @@ for call in ("call_1", "call_2", "call_3"):
     params = {"sessionId": "trimmed", "update": body}
     print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": params}))
 EOF
-opened=$(HOME=$work/home bash "$3" python3 "$work/trimmed.py" </dev/null |
+opened=$(HOME=$work/home python3 -u "$3" python3 "$work/trimmed.py" </dev/null |
   jq --raw-output '.params.update | select(.sessionUpdate == "tool_call") | "\(.title): \(.rawInput.CommandLine)"')
 [[ $opened == $'make one: make one\nmake two: make two\nRun run_command: null' ]] ||
   fail "the emptied calls of a trimmed chat show as: $opened"
