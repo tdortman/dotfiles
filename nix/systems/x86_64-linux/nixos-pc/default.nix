@@ -488,10 +488,6 @@
         ]
       ++ [
         (custom.discord-phoenix.override { withSunbird = true; })
-        (custom.vx.override {
-          cudaPackages = config.custom.nvidia.cuda.packages;
-          cudaSupport = true;
-        })
         (discord.override {
           enableAutoscroll = true;
           withVencord = true;
