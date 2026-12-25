@@ -227,7 +227,9 @@
         enableAutoscroll = true;
         withVencord = true;
       })
+      antigravity-ide-fhs
       btrfs-progs
+      code-cursor-fhs
       custom.artcraft
       custom.danbooru-rs
       custom.fluxer
@@ -245,8 +247,6 @@
       libnotify
       libreoffice-qt6
       librewolf
-      master.antigravity-ide-fhs
-      master.code-cursor-fhs
       mpv
       nheko
       ntfs3g
