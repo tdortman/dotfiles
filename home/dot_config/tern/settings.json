@@ -95,7 +95,7 @@
           "acp"
         ],
         "env": {
-          "AGY_ACP_MODEL": "Orchestrator (Neon)"
+          "AGY_ACP_MODEL": "Gemini Neon"
         }
       },
       {
@@ -110,7 +110,7 @@
           "--dangerously-skip-permissions"
         ],
         "env": {
-          "AGY_ACP_MODEL": "Orchestrator (Neon)"
+          "AGY_ACP_MODEL": "Gemini Neon"
         }
       },
       {
