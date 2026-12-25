@@ -26,7 +26,6 @@
       custom.ovnfs
       deadnix
       delta
-      devenv
       direnv
       dotool
       dust
