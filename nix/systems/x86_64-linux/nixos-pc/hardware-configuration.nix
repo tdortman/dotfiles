@@ -32,6 +32,10 @@
         installTargets = [ "modules_install" ];
         makeFlags = config.boot.kernelPackages.kernelModuleMakeFlags ++ old.makeFlags;
       }))
+
+      # Hibernation corrupts the VRAM backups of the in-tree i915, so the Arc
+      # rejects its firmware on wake and both screens stay dark.
+      (config.boot.kernelPackages.callPackage ./i915 { })
     ];
 
     initrd.availableKernelModules = [
@@ -105,23 +109,6 @@
       ];
     };
   };
-
-  # The Arc sometimes rejects its own GuC firmware on resume. i915 then wedges
-  # the GPU and every modeset fails, leaving both screens dark. A GPU reset
-  # reloads the firmware. Runs before systemd thaws the session.
-  environment.etc."systemd/system-sleep/recover-arc-gpu".source =
-    pkgs.writeShellScript "recover-arc-gpu" ''
-      [ "$1" = post ] || exit 0
-      wedged=/sys/kernel/debug/dri/0000:07:00.0/i915_wedged
-
-      for attempt in 1 2 3; do
-        [ "$(< "$wedged")" = 1 ] || exit 0
-        echo "Arc GPU wedged after resume, reset attempt $attempt"
-        echo 1 > "$wedged"
-      done
-
-      [ "$(< "$wedged")" = 1 ] && echo "Arc GPU still wedged after 3 resets"
-    '';
 
   hardware = {
     cpu.amd.updateMicrocode = lib.mkDefault config.hardware.enableRedistributableFirmware;

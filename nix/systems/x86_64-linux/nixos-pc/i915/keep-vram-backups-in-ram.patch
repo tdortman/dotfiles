@@ -1,0 +1,27 @@
+drm/i915/ttm: keep VRAM backups off the shrinker
+
+i915_ttm_backup() copies pinned VRAM objects, the GuC and HuC firmware among
+them, to system memory before a suspend. Unlocking the copy runs
+i915_ttm_adjust_lru(), which makes it shrinkable, so the memory reclaim that
+precedes a hibernation snapshot can swap it out.
+
+The thaw after the snapshot swaps the copy back in to restore VRAM, which
+frees its swap slots. The hibernation image is then written to those slots.
+On wake the snapshot still refers to them, so VRAM is restored from image data
+and the GuC rejects its firmware.
+
+Hold an extra shrink pin so the copy stays in memory and is part of the
+snapshot.
+
+--- a/drivers/gpu/drm/i915/gem/i915_gem_ttm_pm.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_ttm_pm.c
+@@ -87,6 +87,9 @@
+ 	if (IS_ERR(backup))
+ 		return PTR_ERR(backup);
+ 
++	/* Swap slots do not survive hibernation: the image may reuse them. */
++	i915_gem_object_make_unshrinkable(backup);
++
+ 	err = i915_gem_object_lock(backup, apply->ww);
+ 	if (err)
+ 		goto out_no_lock;
