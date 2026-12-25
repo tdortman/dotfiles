@@ -35,11 +35,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798020388,
-        "narHash": "sha256-kEyrHvqdTQ/eB8nY+p6hzQcPR9UDPat7izV+tnilPa8=",
+        "lastModified": 1798209059,
+        "narHash": "sha256-27sxYUPkukNUnm5YwxW52+S6rkH3CdyHtFymdALQFKw=",
         "owner": "tdortman",
         "repo": "agent-sandbox",
-        "rev": "c2ab5dbbcd8b04e839fe05451ca5a2cdacd200c1",
+        "rev": "45b3ed0851543bc97374ceb54f7a7cc91b637384",
         "type": "github"
       },
       "original": {
