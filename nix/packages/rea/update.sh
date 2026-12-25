@@ -73,9 +73,10 @@ jadx_version="$(jq -r .jadx.version "$work/requirements.json")"
 jadx_url="$(jq -r .jadx.url "$work/requirements.json")"
 wabt_version="$(jq -r .wabt "$work/requirements.json")"
 ghidra_version="$(jq -r .ghidra "$work/requirements.json")"
-# Release zips carry a build date that only the release listing knows.
-ghidra_url="$(curl -fsSL "https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/tags/Ghidra_${ghidra_version}_build" |
-  jq -r '[.assets[].browser_download_url | select(test("/ghidra_[^/]*_PUBLIC_[0-9]+\\.zip$"))] | if length == 1 then .[0] else error("expected one PUBLIC zip, got \(length)") end')"
+# Release zips carry a build date that only the release listing knows. The
+# asset list behind the release page is not rate-limited like the API.
+ghidra_url="$(curl -fsSL "https://github.com/NationalSecurityAgency/ghidra/releases/expanded_assets/Ghidra_${ghidra_version}_build" |
+  jq -Rrs '[scan("href=\"(/[^\"]*/ghidra_[^\"/]*_PUBLIC_[0-9]+\\.zip)\"")[0]] | if length == 1 then "https://github.com" + .[0] else error("expected one PUBLIC zip, got \(length)") end')"
 # Ghidra names the oldest JDK it runs on, which JAVA_HOME then uses.
 jdk="$(curl -fsSL "https://raw.githubusercontent.com/NationalSecurityAgency/ghidra/Ghidra_${ghidra_version}_build/Ghidra/application.properties" |
   sed -nE 's/^application\.java\.min=([0-9]+)$/\1/p')"
