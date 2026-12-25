@@ -7,6 +7,7 @@
   autoPatchelfHook,
   binutils-unwrapped,
   binwalk,
+  fetchpatch,
   gdb,
   ghidra-bin,
   google-chrome,
@@ -82,19 +83,41 @@ let
     mitmproxyPythonPackages.mitmproxy.overridePythonAttrs (old: {
       inherit (pins.build.mitmproxy) version;
       src = fetchPin pins.build.mitmproxy;
-      # The nixpkgs patches target the release it ships.
-      patches = lib.optionals (old.version == pins.build.mitmproxy.version) old.patches;
-      # 12.3 replaced zstandard with backports-zstd, which nixpkgs follows.
-      dependencies = old.dependencies ++ [ mitmproxyPythonPackages.zstandard ];
+
+      # The nixpkgs patches target the release it ships. CPython >= 3.14.10
+      # rejects the compromised eMudhra chain in test_emudhra; mitmproxy 12.3.2
+      # fixed it upstream, so nixpkgs dropped the patch when it moved on.
+      patches =
+        assert lib.assertMsg (lib.versionOlder pins.build.mitmproxy.version "12.3.2")
+          "rea: pinned mitmproxy ${pins.build.mitmproxy.version} fixes test_emudhra upstream, so remove fix-test-emudhra.patch";
+        if old.version == pins.build.mitmproxy.version then
+          old.patches
+        else
+          [
+            (fetchpatch {
+              url = "https://github.com/mitmproxy/mitmproxy/commit/992052ee92d7ff4d240eafbe1afdf87c94b3f080.patch";
+              hash = "sha256-kxCt72m8G+yoAWe8xsXjt1U6B2Sh02u8MCFiqi18lng=";
+              name = "fix-test-emudhra.patch";
+            })
+          ];
     })
   );
-  # mitmproxy accepts a single aioquic release, and nixpkgs marks it broken
-  # against the newer one it ships.
+  # mitmproxy pins a single aioquic release, and nixpkgs can ship a newer one.
   mitmproxyPythonPackages = python3.pkgs.overrideScope (
     _: prev: {
       aioquic = prev.aioquic.overridePythonAttrs {
         inherit (pins.build.aioquic) version;
         src = fetchPin pins.build.aioquic;
+
+        # aioquic < 1.5 constrains pylsqpack < 0.4, while nixpkgs ships 1.x.
+        pythonRelaxDeps =
+          assert lib.assertMsg
+            (
+              lib.versionOlder pins.build.aioquic.version "1.5.0"
+              && lib.versionAtLeast prev.pylsqpack.version "0.4.0"
+            )
+            "rea: pinned aioquic ${pins.build.aioquic.version} no longer needs pylsqpack relaxed against nixpkgs pylsqpack ${prev.pylsqpack.version}, so remove pythonRelaxDeps";
+          [ "pylsqpack" ];
       };
     }
   );
