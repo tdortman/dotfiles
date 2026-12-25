@@ -8,7 +8,6 @@
   glib,
   glib-networking,
   gsettings-desktop-schemas,
-  kdotool,
   libGL,
   libnotify,
   libsecret,
@@ -18,7 +17,6 @@
   openssh,
   openssl,
   perf,
-  perl,
   pipewire,
   vulkan-loader,
   wayland,
@@ -29,18 +27,17 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
-  version = "1.0.3";
+  version = "1.0.4";
 
   src = fetchurl {
     url = "https://github.com/stencil-hq/tern/releases/download/v${finalAttrs.version}/Tern-${finalAttrs.version}-linux-x86_64.tar.gz";
-    hash = "sha256-dzBIZretuffQHTKmGrN5k0pw3ziRYZDDbu/PblOnBJ0=";
+    hash = "sha256-phlvhMOvxt6O3O+R7/j+QrpsJhfK2B4pE+VlkAw9SX4=";
   };
 
   nativeBuildInputs = [
     autoPatchelfHook
     desktop-file-utils
     makeWrapper
-    perl
   ];
 
   buildInputs = [
@@ -80,19 +77,6 @@ stdenv.mkDerivation (finalAttrs: {
   postInstall = ''
     autoPatchelf $out/lib/tern/tern
 
-    # Tern builds the login environment it gives panes, and the sandbox helper
-    # behind a tab's resource limits, around this baked PATH; the FHS default
-    # holds nothing on NixOS, so the helper cannot find systemctl. Rust bakes a
-    # literal's length into the executable, so the replacement stays 44 bytes
-    # (`:/..` pads the tail) and a build fails when a release moves it.
-    perl -0777 -pi -e '
-      my ($old, $new) = (q{/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin},
-                         q{/run/current-system/sw/bin:/usr/bin:/bin:/..});
-      die "login PATH literals differ in length\n" unless length($old) == length($new);
-      my $n = s/\Q$old\E/$new/g;
-      die "found $n login PATH literals, want 1\n" unless $n == 1;
-    ' $out/lib/tern/tern
-
     HOME=$TMPDIR/home $out/lib/tern/tern register
     mkdir -p $out/share
     cp -r $TMPDIR/home/.local/share/{applications,icons} $out/share/
@@ -101,22 +85,8 @@ stdenv.mkDerivation (finalAttrs: {
     substituteInPlace $out/share/applications/so.stencil.tern{,.open,.url}.desktop \
       --replace-fail 'Exec="'$out'/lib/tern/tern"' "Exec=$out/bin/tern"
 
-    # Raise the running Plasma window before selecting the file tab.
-    makeWrapper $out/bin/tern $out/bin/tern-open \
-      --add-flags "open --tab" \
-      --run ${lib.escapeShellArg ''
-        if [[ "''${KDE_SESSION_VERSION:-}" == 6 ]]; then
-          window=$(${lib.getExe' kdotool "kdotool"} search --limit 1 --class '^so\.stencil\.tern$') || exit $?
-          if [[ -n $window ]]; then
-            ${lib.getExe' kdotool "kdotool"} windowactivate "$window" || exit $?
-          fi
-        fi
-      ''}
-
-    # Reusing a window does not complete a new-window startup notification.
     desktop-file-edit \
-      --set-key=Exec --set-value="$out/bin/tern-open %f" \
-      --set-key=StartupNotify --set-value=false \
+      --set-key=Exec --set-value="$out/bin/tern open --tab %f" \
       $out/share/applications/so.stencil.tern.open.desktop
 
     desktop-file-edit \
