@@ -656,8 +656,9 @@
     gvfs.enable = true;
 
     kmscon.config = {
+      # No font-size: kmscon then fits the font to the screen, alike on the framebuffer
+      # before i915 loads and on every monitor after.
       font-name = "ComicCodeLigatures Nerd Font Mono";
-      font-size = 30;
       hwaccel = true;
     };
 
