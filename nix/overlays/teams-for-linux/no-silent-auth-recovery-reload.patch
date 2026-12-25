@@ -1,6 +1,22 @@
---- a/app/mainAppWindow/index.js
-+++ b/app/mainAppWindow/index.js
-@@ -365,14 +365,6 @@
+--- a/app/mainAppWindow/authRecovery.js
++++ b/app/mainAppWindow/authRecovery.js
+@@ -1,10 +1,11 @@
+ /**
+  * In-app auth recovery (#2622, opt-in via `auth.reauthRecovery.enabled`).
+  *
+- * Watches renderer auth-failure signals and, when a session can no longer
+- * refresh its tokens silently, clears its stale auth state and reloads it for
+- * a fresh interactive sign-in. Also intercepts the stale "sign in again"
+- * banner's login popup when it correlates with a recent failure signal.
++ * Watches renderer auth-failure signals. When a session can no longer refresh
++ * its tokens silently, Teams' own "sign in again" banner stays up; clicking it
++ * (its login popup is intercepted when it correlates with a recent failure
++ * signal) or answering the mid-call prompt clears the stale auth state and
++ * reloads for a fresh interactive sign-in.
+  *
+  * Every piece of state is kept per surface: the root window (Profile 0, and
+  * the only surface without multi-account) or one multi-account profile view
+@@ -39,16 +40,8 @@ const AUTH_FAILURE_PATTERNS = ['InteractionRequired', 'interaction_required'];
  // clear-and-reload on its own. Recovery from a UPR happens only through an
  // explicit user action (the banner click, or the mid-call prompt).
  const OPT_IN_AUTH_FAILURE_PATTERNS = ['Uncaught Error: UPR:'];
@@ -10,50 +26,99 @@
 -// session went stale again at 12:11 and the old once-per-process flag
 -// silently swallowed it), while the cooldown still prevents rapid
 -// reload loops if a recovery fails to fix the session.
--let lastAuthRecoveryAt = 0;
 -const AUTH_RECOVERY_COOLDOWN_MS = 30 * 60 * 1000;
- // Worker UPRs are transient during active calls (#2428); suppress them only while
- // a call is in progress so startup recovery still works for stale-token loops (#2480).
- // A registry rather than a flag: with profiles, one hang-up must not clear
-@@ -453,37 +445,12 @@
-   // drives automatically — see the silent-reload guard below.
-   recordAuthFailureSignal();
+-// Delay before the automatic recovery runs, to let Teams' own retry mechanism
+-// attempt recovery first. Also the wait after a call ends before a queued
+-// recovery runs, so the call teardown finishes before the reload.
++// Wait after a call ends before a queued recovery runs, so the call teardown
++// finishes before the reload.
+ const AUTH_RECOVERY_DELAY_MS = 5000;
+ // A failure signal correlates login popups with an actually-broken session:
+ // while the stale "sign in again" banner is up the renderer keeps emitting
+@@ -61,12 +54,12 @@ const AUTH_FAILURE_SIGNAL_WINDOW_MS = 60 * 60 * 1000;
+ // in-memory timestamp reset, and the banner's Sign In click fell through
+ // unintercepted). Persisted via the settings store; restored at startup.
+ // Writes are throttled because failure signatures can repeat at sub-minute
+-// rates. Deliberately only feeds popup correlation — automatic recovery stays
+-// driven by live signals so a stale persisted value can never wipe a session
+-// that a previous run already fixed. Profile views keep theirs in memory
+-// only: a login popup they do not intercept still opens in the app as a real
+-// window (profileWindowOpenPolicy.js), where the user can sign in, whereas
+-// the root window's dies in a hidden window or leaves for the browser.
++// rates. Deliberately only feeds popup correlation, so a stale persisted value
++// can never wipe a session that a previous run already fixed. Profile views
++// keep theirs in memory only: a login popup they do not intercept still opens
++// in the app as a real window (profileWindowOpenPolicy.js), where the user can
++// sign in, whereas the root window's dies in a hidden window or leaves for the
++// browser.
+ const AUTH_SIGNAL_STORE_KEY = 'authRecovery.lastFailureSignalAt';
+ const AUTH_SIGNAL_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
+ // A single transient worker UPR must not prompt (#2428); require the worker
+@@ -75,9 +68,8 @@ const AUTH_SIGNAL_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
+ const MIDCALL_WORKER_SIGNAL_CONFIRM_MS = 3 * 60 * 1000;
+ // A single banner click can surface as several requests in quick succession
+ // (and a broken session's own silent-refresh retries produce more), so
+-// popup-triggered recovery is deduped over a short window. Unlike the
+-// automatic path's 30-minute cooldown, a deliberate retry a minute later
+-// should still work.
++// popup-triggered recovery is deduped over a short window that still lets a
++// deliberate retry a minute later work.
+ const POPUP_RECOVERY_DEDUPE_MS = 10 * 1000;
  
--  if (Date.now() - lastAuthRecoveryAt < AUTH_RECOVERY_COOLDOWN_MS) return;
+ // localStorage key patterns for MSAL/Teams auth tokens
+@@ -90,7 +82,6 @@ const AUTH_LOCAL_STORAGE_PATTERNS = [
+ // What started a recovery, which decides what a call that began in the
+ // meantime does to it (see deferToCall).
+ const RECOVERY_ORIGIN = Object.freeze({
+-  SIGNAL: 'signal', // automatic, after a reliable failure signal
+   POPUP: 'popup', // an intercepted login popup (banner click)
+   QUEUED: 'queued', // "After the call", at the end of that call
+   USER: 'user', // "Sign in now": goes ahead even mid-call
+@@ -101,7 +92,6 @@ const ROOT_SURFACE = Symbol('root');
+ 
+ function newSurfaceState() {
+   return {
+-    lastRecoveryAt: 0,
+     lastFailureSignalAt: 0,
+     lastSignalPersistAt: 0,
+     lastPopupRecoveryAt: 0,
+@@ -275,33 +265,14 @@ function createAuthRecovery({
+       return;
+     }
+     const state = stateOf(surface);
+-    // Record the signal even while recovery is cooling down or a call is
+-    // active, so the login-popup interception can still correlate against a
+-    // session that stays broken. For a worker UPR this is the only thing it
+-    // drives automatically — see the silent-reload guard below.
++    // Record the signal even while a call is active, so the login-popup
++    // interception can still correlate against a session that stays broken.
+     recordFailureSignal(surface, state);
+ 
+-    if (now() - state.lastRecoveryAt < AUTH_RECOVERY_COOLDOWN_MS) return;
 -
--  if (callRegistry.active) {
--    handleMidCallAuthSignal(source);
--    return;
+-    if (isInCall(surface)) {
+-      handleMidCallSignal(surface, state, signal.source);
+-      return;
+-    }
+-
+-    // Outside a call, only the reliable interaction-required signal triggers the
+-    // silent clear-and-reload. A worker UPR is too noisy to auto-recover on
+-    // (healthy sessions emit them ~hourly, UPR-heavy tenants constantly — #2629);
+-    // it has already fed popup correlation above, so it can still drive an in-app
+-    // recovery via the banner-click intercept, just never silently on its own.
+-    if (!signal.isReliableSignal) return;
+-
+-    scheduleRecovery(surface, state);
 -  }
 -
--  // Outside a call, only the reliable interaction-required signal triggers the
--  // silent clear-and-reload. A worker UPR is too noisy to auto-recover on
--  // (healthy sessions emit them ~hourly, UPR-heavy tenants constantly — #2629);
--  // it has already fed popup correlation above, so it can still drive an in-app
--  // recovery via the banner-click intercept, just never silently on its own.
--  if (!isReliableSignal) return;
--
--  scheduleAuthRecovery();
-+  // Outside a call, leave Teams' own "sign in again" banner up rather than
-+  // silently clearing the session and reloading; clicking the banner still
-+  // runs in-app recovery via the login-popup intercept.
-+  if (callRegistry.active) handleMidCallAuthSignal(source);
- }
+-  function scheduleRecovery(surface, state) {
+-    state.lastRecoveryAt = now();
+-    console.info('[AUTH_RECOVERY] Auth failure detected, scheduling recovery', ...logContext(surface));
+-    setTimer(() => void runRecovery(surface, RECOVERY_ORIGIN.SIGNAL), AUTH_RECOVERY_DELAY_MS);
++    // Outside a call, leave Teams' own "sign in again" banner up rather than
++    // silently clearing the session and reloading; clicking the banner still
++    // runs in-app recovery via the login-popup intercept.
++    if (isInCall(surface)) handleMidCallSignal(surface, state, signal.source);
+   }
  
--function scheduleAuthRecovery() {
--  lastAuthRecoveryAt = Date.now();
--  console.info('[AUTH_RECOVERY] Auth failure detected, scheduling recovery');
--
--  // Delay to let Teams' own retry mechanism attempt recovery first
--  setTimeout(
--    () =>
--      triggerAuthRecovery().catch((err) => {
--        console.error('[AUTH_RECOVERY] Failed to trigger auth recovery:', err);
--      }),
--    5000
--  );
--}
--
- // ── Mid-call handling ──────────────────────────────────────────────────────
- // Recovery reloads the page, which ends an active call. Auth can genuinely
- // fail mid-call (the call media keeps flowing but chat stops updating), yet
+   function runRecovery(surface, origin) {

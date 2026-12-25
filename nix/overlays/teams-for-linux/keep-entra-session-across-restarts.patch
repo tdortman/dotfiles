@@ -104,15 +104,15 @@
 +module.exports = { keepEntraSessionAlive };
 --- a/app/mainAppWindow/index.js
 +++ b/app/mainAppWindow/index.js
-@@ -36,6 +36,7 @@ const { isSafeExternalUrl, schemeOf } = require("../helpers/externalUrl");
- // TEAMS_DOMAINS so proxied hosts are treated like canonical hosts.
- const { stripMcasSuffix } = require("../helpers/teamsHosts");
+@@ -42,6 +42,7 @@ const {
+   isAuthCookieDomain,
+ } = require("../helpers/teamsHosts");
  const { keepMsalEncryptionCookiePersistent } = require("./msalCookiePersistence");
 +const { keepEntraSessionAlive } = require("./entraSessionPersistence");
  const { isUrlPreviewRequest } = require("./urlPreviewBlock");
- const {
-   isDocumentPictureInPictureRequest,
-@@ -738,6 +739,7 @@ exports.onAppReady = async function onAppReady(configGroup, customBackground, sh
+ const { openHiddenAuthWindow } = require("./hiddenAuthWindow");
+ const { createNavigationGuard } = require("../security/navigationGuard");
+@@ -614,6 +615,7 @@ exports.onAppReady = async function onAppReady(configGroup, customBackground, sh
    // Keep the msal.cache.encryption cookie
    // Run before loading Teams so the cookie gets caught right at the start
    keepMsalEncryptionCookiePersistent(window.webContents.session, config);
@@ -122,19 +122,19 @@
    // "We need you to sign in again" stale banner (#2296)
 --- a/app/mainAppWindow/profileViewManager.js
 +++ b/app/mainAppWindow/profileViewManager.js
-@@ -4,6 +4,7 @@ const SenderProfileMap = require("./senderProfileMap");
- const { reloadIfSignedOut } = require("./signOutReload");
+@@ -5,6 +5,7 @@ const { reloadIfSignedOut } = require("./signOutReload");
  const { isHttpsUrl } = require("../profilesManager");
+ const ConnectionManager = require("../connectionManager");
  const { keepMsalEncryptionCookiePersistent } = require("./msalCookiePersistence");
 +const { keepEntraSessionAlive } = require("./entraSessionPersistence");
  const { blockUrlPreviews } = require("./urlPreviewBlock");
  const webauthnBackend = require("../webauthn/backendStatus");
- const {
-@@ -562,6 +563,7 @@ class ProfileViewManager {
+ const { isTeamsHost } = require("../helpers/teamsHosts");
+@@ -578,6 +579,7 @@ class ProfileViewManager {
      // msal.cache.encryption must stay persistent on every profile session or
      // the account signs in again after each restart (#3183).
      keepMsalEncryptionCookiePersistent(view.webContents.session, this.#config);
 +    keepEntraSessionAlive(view.webContents.session);
      blockUrlPreviews(view.webContents.session, this.#config);
-     // Expired auth cookies are per session too, and the startup cleanup
-     // only reaches Profile 0 (#2296).
+     this.#bindWindowOpenHandler(view.webContents, view.webContents, () =>
+       this.#activate(profileId)
