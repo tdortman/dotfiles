@@ -1,6 +1,7 @@
 {
   lib,
   custom,
+  git,
   imagemagick,
   inputs,
   jq,
@@ -28,6 +29,7 @@ in
 runCommand "tern-plugin-checks"
   {
     nativeBuildInputs = [
+      git
       imagemagick
       jq
       python3

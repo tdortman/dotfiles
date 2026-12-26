@@ -131,6 +131,11 @@ html.tn-themed.tn-themed {
 		color: var(--accent-ink);
 	}
 
+	/* Code in commit messages, which Tern draws in the ink of its line. */
+	code.git-code {
+		color: var(--classic-code);
+	}
+
 	.ki .ki-ai-btn .ico,
 	.ki .ki-ai-btn:hover .ico {
 		color: var(--live);
