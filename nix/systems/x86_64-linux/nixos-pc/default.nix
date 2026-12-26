@@ -654,7 +654,29 @@
       hwaccel = true;
     };
 
-    lact.enable = true;
+    lact = {
+      enable = true;
+
+      # The NVIDIA card's limit is set by nvidia-power-limit.service.
+      settings = {
+        apply_settings_timer = 5;
+        auto_switch_profiles = false;
+
+        daemon = {
+          admin_group = "wheel";
+          disable_clocks_cleanup = false;
+          log_level = "info";
+        };
+
+        gpus."8086:56A5-172F:3943-0000:07:00.0" = {
+          fan_control_enabled = false;
+          power_cap = 43.0;
+        };
+
+        version = 7;
+      };
+    };
+
     libinput.enable = true;
 
     llama-cpp = {
