@@ -354,7 +354,7 @@
       patches.enable = true;
     };
 
-    mime.librewolf.enable = true;
+    mime.enable = true;
 
     nextdns = {
       enable = true;
