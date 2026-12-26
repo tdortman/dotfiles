@@ -82,20 +82,20 @@ let
   patcher = fetchFromGitHub {
     owner = "Vendicated";
     repo = "DiscordPhoenixPatcher";
-    rev = "3dd5e3de52927803ab9c45e96e53b2ee399b73a5";
-    hash = "sha256-3Yz/w1DAhVlAITP2mvEMnNIlYtFn1HBqv4801y+bpsE=";
+    rev = "3422a81ddeac63ddc6bef7f18d963556732fdd9e";
+    hash = "sha256-Nqv2WrIR9jcQlllRlSkriD5BC88u1P8bAq5aAn8RRBI=";
   };
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json
   # and handles the access gate itself.
   sunbird = {
-    version = "0.8.7";
+    version = "0.8.8";
     discordChannel = "stable";
     discordHash = "sha256-UXd5pUiBUTFOCiiwI3ZQm+iWwF7L/iNf0GJpO/kaZN0=";
     discordVersion = "2.0.101652";
 
     loader = fetchurl {
       url = "https://github.com/sunbird-tools/sunbird/releases/download/v${sunbird.version}/libphoenix-linux-x86_64.so";
-      hash = "sha256-1jDMrnetupFr+vohsyFXzsV6aSYYzQ1JDnBsc3xcq5w=";
+      hash = "sha256-QgFrbj4eVytz9mU1rEaR+pLJOy29z207FOHxjli40Iw=";
     };
   };
   # Sunbird's tray runs `python3 -I -c` against PyGObject with the GTK 3 and AppIndicator typelibs.
