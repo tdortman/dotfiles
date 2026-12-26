@@ -79,8 +79,7 @@
               AccentColor = "#926ee4";
               XftAntialias = true;
               XftHintStyle = "hintslight";
-              XftSubPixel = "rgb";
-
+              XftSubPixel = "none";
             };
 
             Sounds.Enable = false;
