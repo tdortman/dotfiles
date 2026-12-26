@@ -110,6 +110,8 @@
             PopupTimeout = 15000;
           };
 
+          # Lets the volume go above 100 %.
+          plasmaparc.General.RaiseMaximumVolume = true;
         };
 
         fonts =
