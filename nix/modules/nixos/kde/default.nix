@@ -35,6 +35,15 @@ in
         plasma-browser-integration
       ];
 
+      # Computer use finds windows over AT-SPI. at-spi-bus-launcher turns
+      # org.a11y.Status.IsEnabled off whenever no client listens for events, so
+      # each toolkit has to be told to register regardless.
+      sessionVariables = {
+        ACCESSIBILITY_ENABLED = "1"; # Chromium, Electron, CEF
+        GNOME_ACCESSIBILITY = "1"; # Firefox, LibreWolf
+        QT_LINUX_ACCESSIBILITY_ALWAYS_ON = "1";
+      };
+
       systemPackages = with pkgs.kdePackages; [
         kcalc
         kcharselect
