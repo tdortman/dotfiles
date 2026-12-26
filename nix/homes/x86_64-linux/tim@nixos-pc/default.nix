@@ -197,6 +197,12 @@
   ];
 
   xdg.configFile = {
+    # StreamController writes this file itself at every start, hence force.
+    "autostart/StreamController.desktop" = {
+      force = true;
+      source = "${osConfig.programs.streamcontroller.package}/usr/lib/streamcontroller/flatpak/autostart-native.desktop";
+    };
+
     # powerdevil's libddcutil hammers the Odyssey G7 with DDC/CI brightness
     # reads and writes right as it wakes from standby, and its controller can
     # wedge until unplugged. The ddcutil CLI (display-layout) is unaffected.
