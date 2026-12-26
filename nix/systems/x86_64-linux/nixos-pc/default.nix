@@ -323,6 +323,7 @@
 
       packages = [
         "com.gitbutler.gitbutler"
+        "com.github.jeromerobert.pdfarranger"
         "com.surfshark.Surfshark"
       ];
     };
