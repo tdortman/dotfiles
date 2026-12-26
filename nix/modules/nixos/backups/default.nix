@@ -81,6 +81,7 @@ let
     "--iexclude=**/*cache*"
   ];
   notifyOnFailure = "backup-failure-notify@%n.service";
+  rcloneConfig = "/var/lib/rclone/rclone.conf";
   # snapper config name, derived from the snapshotted subvolume path.
   snapName = lib.last (lib.splitString "/" cfg.snapshots.subvolume);
   # Btrfs snapshots stop at subvolume boundaries, so subvolumes below
@@ -249,7 +250,7 @@ in
           "allow_other"
           "args2env"
           "vfs-cache-mode=full"
-          "config=/home/${cfg.user}/.config/rclone/rclone.conf"
+          "config=${rcloneConfig}"
           "x-systemd.automount"
           "x-systemd.idle-timeout=600"
           "x-systemd.mount-timeout=30s"
@@ -274,7 +275,7 @@ in
 
         environmentFile = toString (
           pkgs.writeText "gdrive-rclone-env" ''
-            RCLONE_CONFIG=/home/${cfg.user}/.config/rclone/rclone.conf
+            RCLONE_CONFIG=${rcloneConfig}
           ''
         );
 
@@ -317,7 +318,16 @@ in
         };
       };
 
-      systemd.services.restic-backups-gdrive.onFailure = [ notifyOnFailure ];
+      systemd = {
+        services.restic-backups-gdrive.onFailure = [ notifyOnFailure ];
+
+        # rclone saves refreshed tokens to its config, which would leave the user's own file owned
+        # by root. Copied only while missing, so delete it after changing the remote.
+        tmpfiles.rules = [
+          "d ${dirOf rcloneConfig} 0700 root root -"
+          "C ${rcloneConfig} 0600 root root - /home/${cfg.user}/.config/rclone/rclone.conf"
+        ];
+      };
     })
 
     (lib.mkIf cfg.snapshots.enable {
