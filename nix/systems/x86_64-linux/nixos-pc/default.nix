@@ -328,7 +328,14 @@
       ];
     };
 
-    gaming.enable = true;
+    gaming = {
+      enable = true;
+
+      gamescopeResolution = {
+        height = 2160;
+        width = 3840;
+      };
+    };
 
     hdr = {
       enable = true;
@@ -434,52 +441,7 @@
 
     systemPackages =
       with pkgs;
-      map
-        (
-          { flags, name }:
-          writeShellApplication {
-            inherit name;
-
-            runtimeInputs = [
-              coreutils
-              gamescope
-            ];
-
-            text = ''
-              if [[ $# -eq 0 ]]; then
-                echo 'Usage: ${name} command [args...]' >&2
-                exit 2
-              fi
-
-              unset PROTON_ENABLE_WAYLAND DISABLE_GAMESCOPE_WSI ENABLE_GAMESCOPE_WSI
-
-              export VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
-              exec gamescope --backend wayland --force-composition --force-windows-fullscreen \
-                -w 3840 -h 2160 -W 3840 -H 2160 -f --prefer-vk-device 10de:2c05 \
-                ${flags} -- env -u WAYLAND_DEBUG \
-                ENABLE_GAMESCOPE_WSI=1 PROTON_ENABLE_HDR=1 "$@"
-            '';
-          }
-        )
-        [
-          {
-            flags = "";
-            name = "gamescope-game-sdr";
-          }
-          {
-            flags = "--hdr-enabled --mangoapp";
-            name = "gamescope-game-hdr-mango";
-          }
-          {
-            flags = "--hdr-enabled";
-            name = "gamescope-game-hdr";
-          }
-          {
-            flags = "--mangoapp";
-            name = "gamescope-game-sdr-mango";
-          }
-        ]
-      ++ [
+      [
         cuda.llama-cpp
         cuda.lmstudio
         dbeaver-bin
