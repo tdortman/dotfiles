@@ -391,6 +391,7 @@
     };
 
     openrgb.enable = true;
+    printing.enable = true;
 
     qbittorrent = {
       enable = true;
@@ -486,18 +487,6 @@
     };
 
     nvidia-container-toolkit.enable = true;
-
-    printers = {
-      ensureDefaultPrinter = "HP_LaserJet_M402dn";
-
-      ensurePrinters = [
-        {
-          deviceUri = "ipp://172.16.61.15/ipp/print";
-          model = "everywhere";
-          name = "HP_LaserJet_M402dn";
-        }
-      ];
-    };
   };
 
   networking = {
@@ -712,12 +701,6 @@
       };
     };
 
-    printing = {
-      browsed.enable = false;
-      drivers = with pkgs; [ cups-filters ];
-      enable = true;
-    };
-
     ratbagd.enable = true;
 
     udev.extraRules = ''
@@ -738,15 +721,6 @@
   };
 
   system.stateVersion = "25.05";
-
-  # `lpadmin -m everywhere` asks the printer for its capabilities, and the printer only answers
-  # while it is switched on. Otherwise, keep the queue as it is instead of failing cups.service.
-  systemd.services.cups.postStart = lib.mkBefore ''
-    if ! timeout 2 ${pkgs.runtimeShell} -c ': </dev/tcp/172.16.61.15/631' 2>/dev/null; then
-      echo "Printer unreachable, skipping CUPS provisioning."
-      exit 0
-    fi
-  '';
 
   virtualisation = {
     containers.enable = true;

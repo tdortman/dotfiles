@@ -213,6 +213,7 @@
       user = config.custom.common.username;
     };
 
+    printing.enable = true;
     thunderbird.enable = true;
 
     vpn-run = {
@@ -242,18 +243,6 @@
       enable = true;
       powerOnBoot = true;
       settings.General.Experimental = true;
-    };
-
-    printers = {
-      ensureDefaultPrinter = "HP_LaserJet_M402dn";
-
-      ensurePrinters = [
-        {
-          deviceUri = "ipp://172.16.61.15/ipp/print";
-          model = "everywhere";
-          name = "HP_LaserJet_M402dn";
-        }
-      ];
     };
 
     sensor.iio.enable = true;
@@ -426,27 +415,11 @@
       wireplumber.enable = true;
     };
 
-    printing = {
-      browsed.enable = false;
-      drivers = with pkgs; [ cups-filters ];
-      enable = true;
-    };
-
     ratbagd.enable = true;
     udisks2.enable = true;
   };
 
   system.stateVersion = "26.11";
-
-  # `lpadmin -m everywhere` asks the printer for its capabilities, and the printer only answers
-  # on its own network. Elsewhere, keep the queue as it is instead of failing cups.service.
-  systemd.services.cups.postStart = lib.mkBefore ''
-    if ! timeout 2 ${pkgs.runtimeShell} -c ': </dev/tcp/172.16.61.15/631' 2>/dev/null; then
-      echo "Printer unreachable, skipping CUPS provisioning."
-      exit 0
-    fi
-  '';
-
   # Set through KDE/timedatectl so it can follow travel; null leaves /etc/localtime mutable.
   time.timeZone = null;
 
