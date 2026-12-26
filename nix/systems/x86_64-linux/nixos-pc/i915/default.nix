@@ -1,22 +1,33 @@
 # Rebuilds only i915, as a full kernel build per update is far slower.
 # Installs to updates/, which depmod prefers over the in-tree module.
 {
-  stdenv,
   kernel,
   kernelModuleMakeFlags,
+  stdenv,
 }:
 
 stdenv.mkDerivation {
-  pname = "i915-keep-vram-backups-in-ram";
   inherit (kernel) src version;
+  pname = "i915-keep-vram-backups-in-ram";
+  buildFlags = [ "modules" ];
+  enableParallelBuilding = true;
+  installTargets = [ "modules_install" ];
+
+  makeFlags = kernelModuleMakeFlags ++ [
+    "-C"
+    "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
+    "M=$(PWD)/drivers/gpu/drm/i915"
+    "INSTALL_MOD_PATH=${placeholder "out"}"
+    "DEPMOD=true"
+  ];
 
   nativeBuildInputs = kernel.moduleBuildDependencies;
+  patches = [ ./keep-vram-backups-in-ram.patch ];
 
-  unpackPhase = ''
-    runHook preUnpack
-    tar xf $src --strip-components=1 --wildcards \
-      '*/drivers/gpu/drm/i915' '*/drivers/platform/x86/*.h'
-    runHook postUnpack
+  # The trace headers are included as <../../drivers/gpu/drm/i915/...>.
+  preBuild = ''
+    mkdir -p include/trace
+    makeFlagsArray+=("KCFLAGS=-I$PWD/include/trace")
   '';
 
   prePatch = ''
@@ -28,25 +39,12 @@ stdenv.mkDerivation {
     fi
   '';
 
-  patches = [ ./keep-vram-backups-in-ram.patch ];
-
-  # The trace headers are included as <../../drivers/gpu/drm/i915/...>.
-  preBuild = ''
-    mkdir -p include/trace
-    makeFlagsArray+=("KCFLAGS=-I$PWD/include/trace")
+  unpackPhase = ''
+    runHook preUnpack
+    tar xf $src --strip-components=1 --wildcards \
+      '*/drivers/gpu/drm/i915' '*/drivers/platform/x86/*.h'
+    runHook postUnpack
   '';
-
-  makeFlags = kernelModuleMakeFlags ++ [
-    "-C"
-    "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
-    "M=$(PWD)/drivers/gpu/drm/i915"
-    "INSTALL_MOD_PATH=${placeholder "out"}"
-    "DEPMOD=true"
-  ];
-
-  buildFlags = [ "modules" ];
-  installTargets = [ "modules_install" ];
-  enableParallelBuilding = true;
 
   meta = {
     inherit (kernel.meta) license platforms;
