@@ -376,6 +376,7 @@
       driver = {
         enable = true;
         package = config.boot.kernelPackages.nvidiaPackages.latest;
+        powerLimits."0000:0d:00.0" = 250;
 
         resetBeforeResume = {
           enable = true;

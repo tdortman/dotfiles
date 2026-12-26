@@ -42,6 +42,13 @@ in
         description = "The NVIDIA driver package to use";
       };
 
+      powerLimits = lib.mkOption {
+        type = lib.types.attrsOf lib.types.ints.positive;
+        example."0000:0d:00.0" = 250;
+        default = { };
+        description = "Power limits in watts by PCI address, applied at boot and after sleep";
+      };
+
       resetBeforeResume = {
         enable = lib.mkEnableOption ''
           a PCI function-level reset of the GPU in the initrd before the hibernation image is restored.
@@ -191,6 +198,38 @@ in
         };
 
         services.xserver.videoDrivers = [ "nvidia" ];
+      })
+
+      (lib.mkIf (cfg.driver.enable && cfg.driver.powerLimits != { }) {
+        systemd.services.nvidia-power-limit = {
+          description = "Set the NVIDIA GPU power limits";
+
+          after = [
+            "nvidia-resume.service"
+            "systemd-hibernate.service"
+            "systemd-hybrid-sleep.service"
+            "systemd-modules-load.service"
+            "systemd-suspend-then-hibernate.service"
+            "systemd-suspend.service"
+          ];
+
+          wantedBy = [
+            "hibernate.target"
+            "hybrid-sleep.target"
+            "multi-user.target"
+            "suspend-then-hibernate.target"
+            "suspend.target"
+          ];
+
+          serviceConfig = {
+            Type = "oneshot";
+
+            ExecStart = lib.mapAttrsToList (
+              address: watts:
+              "${config.hardware.nvidia.package.bin}/bin/nvidia-smi --id=${address} --power-limit=${toString watts}"
+            ) cfg.driver.powerLimits;
+          };
+        };
       })
 
       (lib.mkIf (cfg.driver.enable && cfg.driver.resetBeforeResume.enable) {
