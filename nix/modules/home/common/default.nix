@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
@@ -37,6 +38,22 @@
         autoStart = true;
       };
     };
+
+    # Profile directories have a random name per host, so home.file cannot address them.
+    # shortcut: a new profile gets the link at the next activation, declare profile paths if that matters
+    home.activation.librewolfUserContent =
+      inputs.home-manager.lib.hm.dag.entryAfter [ "writeBoundary" ]
+        ''
+          for prefs in "$HOME"/.librewolf/*/prefs.js "$HOME"/.config/librewolf/librewolf/*/prefs.js; do
+            [[ -e "$prefs" ]] || continue
+            css="''${prefs%/*}/chrome/userContent.css"
+            run mkdir -p "''${css%/*}"
+            if [[ -e "$css" && ! -L "$css" ]]; then
+              run mv --backup=numbered "$css" "$css.bak"
+            fi
+            run ln -sfn ${./userContent.css} "$css"
+          done
+        '';
 
     programs = {
       konsole = {

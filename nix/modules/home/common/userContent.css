@@ -1,0 +1,14 @@
+:root {
+    --font-code: "ComicCodeLigatures Nerd Font Mono" !important;
+}
+
+html[mozdisallowselectionprint] #viewer {
+  filter: invert(1) !important;
+}
+
+
+body > div#content > div.tabs > div.panels > #json-panel > div.json *,
+body > div#content > div.tabs > div.panels > #rawdata-panel > div.rawdata *,
+body > div#content > div.tabs > div.panels > #headers-panel > div.headers * {
+    font-family: "ComicCodeLigatures Nerd Font Mono", monospace !important;
+}
