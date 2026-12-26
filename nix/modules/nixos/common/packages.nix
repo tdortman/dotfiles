@@ -10,20 +10,35 @@
   environment.systemPackages =
     with pkgs;
     [
+      (custom.discord-phoenix.override { withSunbird = true; })
+      (discord.override {
+        enableAutoscroll = true;
+        withVencord = true;
+      })
       (if config.custom.nvidia.driver.enable then pkgs.btop-cuda else pkgs.btop)
       age
+      antigravity-ide-fhs
       atool
       atuin
       bat
       bear
+      btrfs-progs
       bun
       cachix
       chezmoi
       clinfo
+      code-cursor-fhs
       codesnap
       containerd
       curl
+      custom.artcraft
+      custom.danbooru-rs
+      custom.fluxer
+      custom.lathe
       custom.ovnfs
+      custom.rea
+      custom.shiru
+      custom.tern
       deadnix
       delta
       direnv
@@ -39,23 +54,33 @@
       fzf
       gdb
       gh
+      ghostty
       gifsicle
       git
       git-filter-repo
       git-lfs
       glab
+      glib
+      google-chrome # Used by antigravity
       gtk3
       gtk4
+      gvfs
       hex
       hydra-check
       hyperfine
       imagemagick
+      inputs.agenix.packages."${system}".default
       inputs.tern-plugins.packages.${system}.tern-nom
       jq
       kdePackages.breeze-gtk
+      kdePackages.xdg-desktop-portal-kde
       kmod
       lazygit
+      libfido2 # fido2-token/-cred/-assert, used by teams-for-linux WebAuthn
       libgcc
+      libnotify
+      libreoffice-qt6
+      librewolf
       libva-utils
       lz4
       # Documentation
@@ -65,13 +90,16 @@
       mesa-demos
       mold-unwrapped
       moor
+      mpv
       neovim
       nftables
+      nheko
       nil
       nix-init
       nixd
       nixfmt
       nodejs
+      ntfs3g
       oh-my-posh
       ookla-speedtest
       opencl-headers
@@ -89,6 +117,7 @@
       ripgrep
       rm-improved
       ruff
+      samba
       sccache
       sd
       secretspec
@@ -100,6 +129,7 @@
       statix
       stow
       strongswan
+      teams-for-linux
       tokei
       trashy
       turso-cli
@@ -109,10 +139,13 @@
       uv
       valgrind
       vdpauinfo
+      vlc
       volta
       vulkan-loader
       vulkan-tools
       wget
+      xdg-desktop-portal
+      xdg-utils
       zenity
       zip
       zoxide

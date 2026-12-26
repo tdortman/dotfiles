@@ -102,20 +102,8 @@
     systemPackages =
       with pkgs;
       [
-        (discord.override {
-          withVencord = true;
-        })
-        btrfs-progs
-        custom.lathe
-        custom.tern
-        ghostty
-        kdePackages.xdg-desktop-portal-kde
-        librewolf
         master.antigravity-fhs
-        master.code-cursor-fhs
         podman-compose
-        xdg-desktop-portal
-        xdg-utils
       ]
       ++ (with inputs.llm-agents.packages.${system}; [
         copilot-cli
@@ -131,8 +119,6 @@
     hostName = "nixos-vm";
     networkmanager.enable = true;
   };
-
-  programs.mtr.enable = true;
 
   services = {
     avahi = {

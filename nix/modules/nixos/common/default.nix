@@ -205,8 +205,10 @@
         binfmt = true;
       };
 
+      dconf.enable = true;
       direnv.enable = true;
       gnupg.agent.enable = true;
+      mtr.enable = true;
 
       nano = {
         enable = true;
@@ -230,6 +232,7 @@
 
       nix-index-database.comma.enable = true;
       nix-ld.enable = true;
+      virt-manager.enable = true;
 
       wireshark = {
         enable = true;
@@ -243,6 +246,7 @@
 
     services = {
       dbus.implementation = "broker";
+      gvfs.enable = true;
 
       kmscon = {
         # The terminal palette of the dark-celestial-0937 theme that Tern and omp use

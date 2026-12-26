@@ -480,51 +480,18 @@
           }
         ]
       ++ [
-        (custom.discord-phoenix.override { withSunbird = true; })
-        (discord.override {
-          enableAutoscroll = true;
-          withVencord = true;
-        })
-        antigravity-ide-fhs
-        btrfs-progs
-        code-cursor-fhs
         cuda.llama-cpp
         cuda.lmstudio
-        custom.artcraft
-        custom.danbooru-rs
-        custom.fluxer
-        custom.lathe
-        custom.rea
-        custom.shiru
-        custom.tern
         dbeaver-bin
         ghidra
-        ghostty
-        glib
-        google-chrome # Used by antigravity
-        gvfs
-        inputs.agenix.packages."${system}".default
         # inputs.codex-desktop-linux.packages.${system}.codex-desktop-maximal-directory-watch
-        kdePackages.xdg-desktop-portal-kde
-        libfido2 # fido2-token/-cred/-assert, used by teams-for-linux WebAuthn
-        libnotify
         libratbag
-        libreoffice-qt6
-        librewolf
         lsfg-vk
         lsfg-vk-ui
-        mpv
-        nheko
-        ntfs3g
         piper
         podman-compose
-        samba
-        teams-for-linux
         unblob
-        vlc
         winboat
-        xdg-desktop-portal
-        xdg-utils
       ]
       ++ (with inputs.llm-agents.packages.${system}; [
         (t3code.override { providerPackages = [ ]; }).desktop
@@ -624,14 +591,7 @@
   };
 
   nix.settings.cores = 22;
-
-  programs = {
-    dconf.enable = true;
-    mtr.enable = true;
-    streamcontroller.enable = true;
-    thunderbird.enable = true;
-    virt-manager.enable = true;
-  };
+  programs.streamcontroller.enable = true;
 
   services = {
     avahi = {
@@ -645,8 +605,6 @@
       fileSystems = [ "/" ];
       interval = "weekly";
     };
-
-    gvfs.enable = true;
 
     kmscon.config = {
       # No font-size: kmscon then fits the font to the screen, alike on the framebuffer

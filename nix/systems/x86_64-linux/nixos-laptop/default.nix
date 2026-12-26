@@ -224,41 +224,8 @@
 
   environment = {
     systemPackages = with pkgs; [
-      (custom.discord-phoenix.override { withSunbird = true; })
-      (discord.override {
-        enableAutoscroll = true;
-        withVencord = true;
-      })
-      antigravity-ide-fhs
-      btrfs-progs
-      code-cursor-fhs
-      custom.artcraft
-      custom.danbooru-rs
-      custom.fluxer
-      custom.lathe
-      custom.rea
-      custom.shiru
-      custom.tern
-      ghostty
-      glib
-      google-chrome # Used by antigravity
-      gvfs
-      inputs.agenix.packages."${system}".default
-      kdePackages.xdg-desktop-portal-kde
-      libfido2 # fido2-token/-cred/-assert, used by teams-for-linux WebAuthn
-      libnotify
-      libreoffice-qt6
-      librewolf
-      mpv
-      nheko
-      ntfs3g
       qpwgraph
       rnote
-      samba
-      teams-for-linux
-      vlc
-      xdg-desktop-portal
-      xdg-utils
       xournalpp
     ];
 
@@ -405,13 +372,6 @@
     })
   ];
 
-  programs = {
-    dconf.enable = true;
-    mtr.enable = true;
-    thunderbird.enable = true;
-    virt-manager.enable = true;
-  };
-
   security.rtkit.enable = true;
 
   services = {
@@ -426,8 +386,6 @@
       fileSystems = [ "/" ];
       interval = "weekly";
     };
-
-    gvfs.enable = true;
 
     kmscon.config = {
       font-name = "ComicCodeLigatures Nerd Font Mono";
