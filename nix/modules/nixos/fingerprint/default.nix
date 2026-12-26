@@ -37,6 +37,35 @@ in
       ];
     };
 
+    nixpkgs.overlays = [
+      # Fingerprint reader needs fork (04f3:0c4c)
+      (_: prev: {
+        fprintd = prev.fprintd.overrideAttrs (oldAttrs: {
+          patches = (oldAttrs.patches or [ ]) ++ [ ./fprintd-optional-too-fast-retry.patch ];
+        });
+
+        libfprint = prev.libfprint.overrideAttrs (oldAttrs: {
+          version = "1.94.9"; # fprintd requires libfprint-2.pc to report >= 1.94.9
+
+          src = prev.fetchFromGitLab {
+            domain = "gitlab.freedesktop.org";
+            owner = "depau";
+            repo = "libfprint";
+            rev = "elanmoc2-working";
+            hash = "sha256-uYT1qQK5Hv4AcX9AT9jc36oygiOnpoVh7W4bdsiXWog=";
+          };
+
+          buildInputs = oldAttrs.buildInputs ++ [ prev.nss ];
+          patches = [ ];
+
+          postPatch = (oldAttrs.postPatch or "") + ''
+            substituteInPlace meson.build \
+              --replace-fail "version: '1.94.7'" "version: '1.94.9'"
+          '';
+        });
+      })
+    ];
+
     # pam_kwallet needs the typed password to unlock the wallet at login; plasmalogin substacks `login`.
     security.pam.services.login.fprintAuth =
       lib.mkIf config.services.desktopManager.plasma6.enable false;
