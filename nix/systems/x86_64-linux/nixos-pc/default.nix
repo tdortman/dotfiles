@@ -397,6 +397,7 @@
     };
 
     spicetify.enable = true;
+    thunderbird.enable = true;
 
     vpn-run = {
       enable = true;

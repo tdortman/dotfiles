@@ -213,6 +213,8 @@
       user = config.custom.common.username;
     };
 
+    thunderbird.enable = true;
+
     vpn-run = {
       enable = true;
       allowedUsers = [ config.custom.common.username ];
