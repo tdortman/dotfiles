@@ -14,8 +14,6 @@
   ];
 
   age.secrets = {
-    airvpn-presharedkey.file = inputs.self + /nix/secrets/airvpn-presharedkey.age;
-    airvpn-privatekey.file = inputs.self + /nix/secrets/airvpn-privatekey.age;
     jgu-vpn-swanctl.file = inputs.self + /nix/secrets/jgu-vpn-swanctl.age;
     "nextdns-resolved.conf".file = inputs.self + /nix/secrets/nextdns-resolved.conf.age;
     restic-password.file = inputs.self + /nix/secrets/restic-password.age;
@@ -221,6 +219,8 @@
       allowedUsers = [ config.custom.common.username ];
       defaultInterface = "wg0";
     };
+
+    wireguard.enable = true;
   };
 
   environment = {
@@ -251,54 +251,6 @@
   networking = {
     hostName = "nixos-laptop";
     networkmanager.enable = true;
-
-    wireguard.interfaces = {
-      wg0 = {
-        allowedIPsAsRoutes = false;
-        dynamicEndpointRefreshSeconds = 300;
-        ips = [ "10.14.0.2/16" ];
-
-        peers = [
-          {
-            allowedIPs = [
-              "0.0.0.0/0"
-              "::/0"
-            ];
-
-            # The first refresh can run before Wi-Fi is up; retry soon instead of after 300 s.
-            dynamicEndpointRefreshRestartSeconds = 10;
-            endpoint = "de-fra.prod.surfshark.com:51820";
-            publicKey = "fJDA+OA6jzQxfRcoHfC27xz7m3C8/590fRjpntzSpGo=";
-          }
-        ];
-
-        privateKeyFile = "/home/${config.custom.common.username}/.config/wireguard/privatekey";
-      };
-
-      wg1 = {
-        allowedIPsAsRoutes = false;
-        dynamicEndpointRefreshSeconds = 300;
-        ips = [ "10.183.233.232/32" ];
-
-        peers = [
-          {
-            allowedIPs = [
-              "0.0.0.0/0"
-              "::/0"
-            ];
-
-            # The first refresh can run before Wi-Fi is up; retry soon instead of after 300 s.
-            dynamicEndpointRefreshRestartSeconds = 10;
-            endpoint = "de3.vpn.airdns.org:51820";
-            persistentKeepalive = 15;
-            presharedKeyFile = toString config.age.secrets."airvpn-presharedkey".path;
-            publicKey = "PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk=";
-          }
-        ];
-
-        privateKeyFile = toString config.age.secrets."airvpn-privatekey".path;
-      };
-    };
   };
 
   nixpkgs.overlays = [

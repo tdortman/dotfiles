@@ -15,7 +15,6 @@ __pycache__
   .config/nextdns/doh.conf
   .config/nextdns/resolved.conf
   .config/nix/nix.conf
-  .config/wireguard/privatekey
   .local/share/fonts/ComicCode/*.otf
 {{- end }}
 

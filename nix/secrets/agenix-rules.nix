@@ -9,6 +9,7 @@ in
   "nextdns-resolved.conf.age".publicKeys = [ pubKey ];
   "restic-password.age".publicKeys = [ pubKey ];
   "sonarr-api-key.age".publicKeys = [ pubKey ];
+  "surfshark-privatekey.age".publicKeys = [ pubKey ];
   "thunderbird-accounts.cfg.age".publicKeys = [ pubKey ];
   "thunderbird-key4.db.age".publicKeys = [ pubKey ];
   "thunderbird-logins.db.age".publicKeys = [ pubKey ];
