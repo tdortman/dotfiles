@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 
-DEFAULT_OUTPUT=@defaultOutput@
-DEFAULT_ICC_PROFILE=@defaultIccProfile@
+# DEFAULT_OUTPUT and DEFAULT_ICC_PROFILE come from runtimeEnv in default.nix; empty means unset.
 
 TOGGLE="${1:-toggle}"
 EXPLICIT_OUTPUT="${2:-}"

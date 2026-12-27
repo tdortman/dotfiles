@@ -29,27 +29,18 @@ let
   hdr-toggle-script = pkgs.writeShellApplication {
     name = "hdr-toggle";
 
+    runtimeEnv = {
+      DEFAULT_ICC_PROFILE = cfg.defaultIccProfile;
+      DEFAULT_OUTPUT = if cfg.defaultOutput == null then "" else cfg.defaultOutput;
+    };
+
     runtimeInputs = with pkgs; [
       jq
       kdePackages.kscreen
     ];
 
-    text = scriptText;
+    text = builtins.readFile ./hdr-toggle.sh;
   };
-
-  # Read the script and substitute config values. escapeShellArg keeps
-  # arbitrary paths safe; the template assigns them unquoted.
-  scriptText =
-    builtins.replaceStrings
-      [
-        "@defaultOutput@"
-        "@defaultIccProfile@"
-      ]
-      [
-        (lib.escapeShellArg (if cfg.defaultOutput == null then "" else cfg.defaultOutput))
-        (lib.escapeShellArg cfg.defaultIccProfile)
-      ]
-      (builtins.readFile ./hdr-toggle.sh);
 in
 
 {

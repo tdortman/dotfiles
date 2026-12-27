@@ -13,12 +13,8 @@ trap 'rm -rf "$TMP"' EXIT
 CALLS="$TMP/calls"
 FAIL=0
 
-# render <defaultOutput> <defaultIcc>: substitute config like default.nix does
-render() {
-  sed -e "s|@defaultOutput@|$1|g" -e "s|@defaultIccProfile@|$2|g" "$SCRIPT" >"$TMP/hdr-toggle"
-  chmod +x "$TMP/hdr-toggle"
-  mkdir -p "$TMP/bin"
-  cat >"$TMP/bin/kscreenctl" <<'EOF'
+mkdir "$TMP/bin"
+cat >"$TMP/bin/kscreenctl" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$*" == "list-outputs --json" ]]; then
   [[ "${KSCREEN_J_FAIL:-0}" == "1" ]] && { echo "kscreenctl: backend gone" >&2; exit 1; }
@@ -29,10 +25,11 @@ echo "$*" >>"$KSCREEN_CALLS"
 [[ -n "${KSCREEN_SET_ERR:-}" ]] && echo "$KSCREEN_SET_ERR" >&2
 exit "${KSCREEN_SET_EXIT:-0}"
 EOF
-  chmod +x "$TMP/bin/kscreenctl"
-  export PATH="$TMP/bin:$BASE_PATH"
-}
-BASE_PATH="$PATH"
+chmod +x "$TMP/bin/kscreenctl"
+export PATH="$TMP/bin:$PATH"
+
+# configure <defaultOutput> <defaultIcc>: the variables that default.nix sets
+configure() { export DEFAULT_OUTPUT="$1" DEFAULT_ICC_PROFILE="$2"; }
 
 fixture() { printf '%s' "$1" >"$TMP/snap.json"; : >"$CALLS"; unset KSCREEN_J_FAIL KSCREEN_SET_EXIT KSCREEN_SET_ERR || true; }
 
@@ -42,9 +39,9 @@ run() {
   : >"$CALLS"
   set +e
   if [[ "$sess" == "-" ]]; then
-    OUT=$(env -u XDG_CURRENT_DESKTOP KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$TMP/hdr-toggle" "$@" 2>&1)
+    OUT=$(env -u XDG_CURRENT_DESKTOP KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
   else
-    OUT=$(env -u DESKTOP_SESSION XDG_CURRENT_DESKTOP="$sess" KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$TMP/hdr-toggle" "$@" 2>&1)
+    OUT=$(env -u DESKTOP_SESSION XDG_CURRENT_DESKTOP="$sess" KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
   fi
   RC=$?
   set -e
@@ -68,7 +65,7 @@ NO_PRIMARY='[{"name":"eDP-1","connected":true,"enabled":true,"primary":false,"ca
 INCAPABLE_PRIMARY='[{"name":"eDP-1","connected":true,"enabled":true,"primary":true,"capabilities":["wcg"],"hdr":false}]'
 SECONDARY_HDR_ON='[{"name":"eDP-1","connected":true,"enabled":true,"primary":false,"capabilities":["hdr","wcg"],"hdr":true},{"name":"HDMI-A-1","connected":true,"enabled":true,"primary":true,"capabilities":["hdr","wcg"],"hdr":true}]'
 
-render "" ""
+configure "" ""
 fixture "$INTEL_PRIMARY"; run KDE enable
 check "enable follows Intel primary" 0 "" "eDP-1 set-hdr-and-wcg true"
 fixture "$NVIDIA_PRIMARY"; run KDE disable
@@ -102,7 +99,7 @@ check "KDE prefix is not KDE" 1 "" "!calls"
 fixture "$INTEL_PRIMARY"; run X-Generic:KDE enable
 check "KDE anywhere in desktop list accepted" 0 "" "eDP-1 set-hdr-and-wcg true"
 
-render "" "/def.icc"
+configure "" "/def.icc"
 fixture "$NVIDIA_PRIMARY"; run KDE disable
 check "default ICC applies to resolved default" 0 "" "HDMI-A-1 set-icc-profile /def.icc"
 fixture "$SECONDARY_HDR_ON"; run KDE disable HDMI-A-1
@@ -110,11 +107,11 @@ check "explicit CLI matching primary gets default ICC" 0 "" "HDMI-A-1 set-icc-pr
 fixture "$SECONDARY_HDR_ON"; run KDE disable eDP-1
 check "default ICC kept off explicit output" 0 "" "!set-icc-profile"
 
-render "eDP-1" "/def.icc"
+configure "eDP-1" "/def.icc"
 fixture "$SECONDARY_HDR_ON"; run KDE disable eDP-1
 check "explicit CLI matching config default gets default ICC" 0 "" "eDP-1 set-icc-profile /def.icc"
 
-render "HDMI-A-1" ""
+configure "HDMI-A-1" ""
 fixture "$INTEL_PRIMARY"; run KDE enable
 check "explicit config default honored" 0 "" "HDMI-A-1 set-hdr-and-wcg true"
 
