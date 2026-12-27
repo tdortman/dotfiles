@@ -228,11 +228,6 @@
         package = inputs.tern-plugins.packages.${system}.nh;
       };
 
-      nix-index = {
-        enableBashIntegration = true;
-        enableZshIntegration = true;
-      };
-
       nix-index-database.comma.enable = true;
       nix-ld.enable = true;
       virt-manager.enable = true;

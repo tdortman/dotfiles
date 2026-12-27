@@ -450,7 +450,6 @@
         dbeaver-bin
         ghidra
         # inputs.codex-desktop-linux.packages.${system}.codex-desktop-maximal-directory-watch
-        libratbag
         lsfg-vk
         lsfg-vk-ui
         piper
@@ -656,9 +655,6 @@
       # Colon-free aliases avoid escaping PCI paths in KWin's device list.
       SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="0000:07:00.0", SYMLINK+="dri/intel-arc"
       SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="0000:0d:00.0", SYMLINK+="dri/nvidia-gaming"
-
-      # StreamController text input
-      KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess", GROUP="input", MODE="0660"
     '';
 
     udisks2.enable = true;

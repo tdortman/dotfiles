@@ -52,8 +52,6 @@ in
         sddm-kcm
         pkgs.wayland-utils
         pkgs.wl-clipboard
-        kdeconnect-kde
-
         kaccounts-integration
         kaccounts-providers
         kio-gdrive

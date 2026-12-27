@@ -30,7 +30,6 @@
       code-cursor-fhs
       codesnap
       containerd
-      curl
       custom.artcraft
       custom.danbooru-rs
       custom.fluxer
@@ -40,7 +39,6 @@
       custom.tern
       deadnix
       delta
-      direnv
       dotool
       dust
       eza
@@ -63,7 +61,6 @@
       google-chrome # Used by antigravity
       gtk3
       gtk4
-      gvfs
       hex
       hydra-check
       hyperfine
@@ -102,7 +99,6 @@
       oh-my-posh
       ookla-speedtest
       opencl-headers
-      openssh
       openssl
       p7zip-rar
       pixi
@@ -149,7 +145,6 @@
       zenity
       zip
       zoxide
-      zsh
     ]
     ++ (with inputs.llm-agents.packages.${system}; [
       git-surgeon

@@ -21,7 +21,6 @@ in
   options.custom.openrgb.enable = lib.mkEnableOption "OpenRGB with automatic RGB disable on boot";
 
   config = lib.mkIf cfg.enable {
-    boot.kernelModules = [ "i2c-dev" ];
     hardware.i2c.enable = true;
     services.udev.packages = [ pkgs.openrgb ];
 
