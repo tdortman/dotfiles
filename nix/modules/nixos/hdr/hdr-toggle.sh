@@ -10,9 +10,10 @@ EXPLICIT_ICC_PROFILE="${3:-}"
 show_usage() {
     cat <<EOF
 Usage:
-$(basename "$0") [enable|disable|toggle|help] [output] [ICC profile]
+$(basename "$0") [enable|disable|toggle|status|help] [output] [ICC profile]
 
 KDE Plasma desktop HDR toggler. Utilises kscreenctl.
+'status' prints whether HDR is 'enabled' or 'disabled' and changes nothing.
 To be used with launch wrapper scripts or command lines such as Steam or Lutris.
 
 Steam:
@@ -132,6 +133,9 @@ disable)
     else
         echo "$OUTPUT: HDR is already disabled."
     fi
+    ;;
+status)
+    echo "$OUTPUT_HDR_STATE"
     ;;
 *)
     printf "Unknown command: %s\n\n" "$TOGGLE"

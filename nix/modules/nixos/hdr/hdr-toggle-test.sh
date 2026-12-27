@@ -73,6 +73,8 @@ fixture "$INTEL_PRIMARY"; run KDE enable
 check "enable follows Intel primary" 0 "" "eDP-1 set-hdr-and-wcg true"
 fixture "$NVIDIA_PRIMARY"; run KDE disable
 check "disable follows NVIDIA primary after switch" 0 "" "HDMI-A-1 set-hdr-and-wcg false"
+fixture "$NVIDIA_PRIMARY"; run KDE status
+check "status reports the primary without changes" 0 "enabled" "!calls"
 fixture "$INTEL_PRIMARY"; run KDE enable HDMI-A-1
 check "explicit CLI output beats primary" 0 "" "HDMI-A-1 set-hdr-and-wcg true"
 fixture "$NO_PRIMARY"; run KDE enable eDP-1
