@@ -7,6 +7,19 @@
 
 let
   cfg = config.custom.qbittorrent;
+  # The service has no desktop app, so hand the link to the web UI's download dialog.
+  openMagnet = pkgs.writeShellApplication {
+    name = "qbittorrent-magnet";
+
+    runtimeInputs = [
+      pkgs.jq
+      pkgs.xdg-utils
+    ];
+
+    text = ''
+      xdg-open "http://localhost:${toString cfg.webui.port}/#download=$(jq -rn --arg link "$1" '$link | @uri')"
+    '';
+  };
 in
 {
   options.custom.qbittorrent = {
@@ -63,6 +76,13 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [
+      (pkgs.makeDesktopItem {
+        desktopName = "qBittorrent";
+        exec = "${lib.getExe openMagnet} %u";
+        mimeTypes = [ "x-scheme-handler/magnet" ];
+        name = "qbittorrent-magnet";
+        noDisplay = true;
+      })
       pkgs.wireguard-tools
     ];
 

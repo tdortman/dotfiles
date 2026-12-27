@@ -73,7 +73,9 @@ let
       "x-scheme-handler/mailto"
       "x-scheme-handler/mid"
     ]
-    // opens "shiru" [ "x-scheme-handler/magnet" ];
+    // opens (if config.custom.qbittorrent.enable then "qbittorrent-magnet" else "shiru") [
+      "x-scheme-handler/magnet"
+    ];
   opens = app: types: lib.genAttrs types (_: "${app}.desktop");
 in
 {
