@@ -8,7 +8,7 @@
 let
   cfg = config.custom.jgu-vpn;
   dnsTarget = "${builtins.head cfg.dnsServers}:53";
-  haricaCa = ./HARICA-TLS-Root-2021-RSA.pem;
+  haricaCa = "${pkgs.cacert.unbundled}/etc/ssl/certs/HARICA_TLS_RSA_Root_CA_2021:39ca931cef43f3c68e93c7f46489387e.crt";
 
   jguVpnRun = pkgs.writeShellApplication {
     name = "jgu-vpn-run";
