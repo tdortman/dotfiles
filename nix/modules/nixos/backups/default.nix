@@ -342,41 +342,23 @@ in
         TIMELINE_LIMIT_HOURLY = "7";
       };
 
-      systemd.services = {
-        # The NixOS snapper module only writes the config and timers. It does not
-        # create the .snapshots subvolume that snapper needs, so create it once
-        # before the timeline service is allowed to run.
-        "snapper-${snapName}-init" = {
-          description = "Create btrfs .snapshots subvolume for snapper on ${cfg.snapshots.subvolume}";
+      systemd = {
+        services = {
+          snapper-projects = {
+            description = "Snapshot btrfs subvolumes under ${cfg.snapshots.projectsDir} alongside snapper";
 
-          before = [
-            "snapper-cleanup.service"
-            "snapper-timeline.service"
-          ];
-
-          after = [ "local-fs.target" ];
-          requires = [ "local-fs.target" ];
-          wantedBy = [ "multi-user.target" ];
-
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${pkgs.btrfs-progs}/bin/btrfs subvolume create ${cfg.snapshots.subvolume}/.snapshots";
-            RemainAfterExit = true;
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = lib.getExe snapshotProjects;
+            };
           };
 
-          unitConfig.ConditionPathExists = "!${cfg.snapshots.subvolume}/.snapshots";
+          snapper-timeline.onSuccess = [ "snapper-projects.service" ];
         };
 
-        snapper-projects = {
-          description = "Snapshot btrfs subvolumes under ${cfg.snapshots.projectsDir} alongside snapper";
-
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = lib.getExe snapshotProjects;
-          };
-        };
-
-        snapper-timeline.onSuccess = [ "snapper-projects.service" ];
+        # The NixOS snapper module does not create the .snapshots subvolume that snapper needs.
+        # `v` makes a plain directory instead unless / is itself a btrfs subvolume.
+        tmpfiles.rules = [ "v ${cfg.snapshots.subvolume}/.snapshots - - - -" ];
       };
     })
 
