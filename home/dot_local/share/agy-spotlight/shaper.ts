@@ -211,6 +211,8 @@ async function answer(asked: Request) {
 		{ text: asked.plain, tokens: omp.countTokens(asked.plain) },
 	);
 	if (outcome.capped || outcome.text === text) return {};
+	// A file is read again to be looked at again: with the lines it saw before hidden, the model asks once more.
+	if (read && outcome.steps.join() === "seen") return {};
 	const tokenizer = omp.tokenizer(chat.model);
 	return {
 		text: outcome.text,
