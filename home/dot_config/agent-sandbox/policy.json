@@ -129,6 +129,7 @@
         { "methods": ["GET"], "url": "https://clickhouse.com/docs", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://cloud.stencil.so/v1/models", "port": 443, "comment": "global" },
         { "methods": ["POST"], "url": "https://cloud.stencil.so/v1/responses", "port": 443, "comment": "global" },
+        { "methods": ["GET"], "url": "https://cloud.stencil.so/v1/spotlight", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://codeload.github.com/", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://coding-intl.dashscope.aliyuncs.com/v1/models", "port": 443, "comment": "global" },
         { "methods": ["GET"], "url": "https://commons.apache.org/", "port": 443, "comment": "global" },
