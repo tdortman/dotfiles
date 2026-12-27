@@ -7,10 +7,29 @@
 
 let
   cfg = config.custom.gaming;
+  displayLayoutCfg = config.custom.display-layout;
+  gameDisplaySession = pkgs.writeShellApplication {
+    name = "game-display-session";
+
+    runtimeInputs = [
+      pkgs.coreutils
+    ]
+    ++ lib.optional displayLayoutCfg.enable config.system.build.displayLayout
+    ++ lib.optional config.custom.hdr.enable config.custom.hdr.package;
+
+    text = builtins.readFile ./game-display-session.sh;
+  };
 in
 {
   options.custom.gaming = {
     enable = lib.mkEnableOption "gaming packages and Steam";
+
+    displayLayout = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      example = "nvidia";
+      default = null;
+      description = "custom.display-layout layout that the gamescope launchers switch to while the game runs. Null leaves the layout alone.";
+    };
 
     gamescopeResolution = {
       height = lib.mkOption {
@@ -28,6 +47,19 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion =
+          cfg.displayLayout == null
+          || (
+            displayLayoutCfg.enable
+            && builtins.any (layout: layout.name == cfg.displayLayout) displayLayoutCfg.layouts
+          );
+
+        message = "custom.gaming.displayLayout must match one of custom.display-layout.layouts names.";
+      }
+    ];
+
     environment = {
       # https://github.com/jp7677/dxvk-nvapi/wiki/Passing-driver-settings
       sessionVariables = {
@@ -60,12 +92,17 @@ in
           in
           map
             (
-              { flags, name }:
+              {
+                flags,
+                hdr,
+                name,
+              }:
               writeShellApplication {
                 inherit name;
 
                 runtimeInputs = [
                   coreutils
+                  gameDisplaySession
                   gamescope
                 ];
 
@@ -78,9 +115,12 @@ in
                   unset PROTON_ENABLE_WAYLAND DISABLE_GAMESCOPE_WSI ENABLE_GAMESCOPE_WSI
 
                   export VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
-                  exec gamescope --backend wayland --force-composition --force-windows-fullscreen \
+                  exec game-display-session ${lib.escapeShellArg (toString cfg.displayLayout)} ${
+                    lib.boolToString (hdr && config.custom.hdr.enable)
+                  } \
+                    gamescope --backend wayland --force-composition --force-windows-fullscreen \
                     -w ${width} -h ${height} -W ${width} -H ${height} -f --prefer-vk-device 10de:2c05 \
-                    ${flags} -- env -u WAYLAND_DEBUG \
+                    ${lib.optionalString hdr "--hdr-enabled"} ${flags} -- env -u WAYLAND_DEBUG \
                     ENABLE_GAMESCOPE_WSI=1 PROTON_ENABLE_HDR=1 "$@"
                 '';
               }
@@ -88,18 +128,22 @@ in
             [
               {
                 flags = "";
+                hdr = false;
                 name = "gamescope-game-sdr";
               }
               {
-                flags = "--hdr-enabled --mangoapp";
+                flags = "--mangoapp";
+                hdr = true;
                 name = "gamescope-game-hdr-mango";
               }
               {
-                flags = "--hdr-enabled";
+                flags = "";
+                hdr = true;
                 name = "gamescope-game-hdr";
               }
               {
                 flags = "--mangoapp";
+                hdr = false;
                 name = "gamescope-game-sdr-mango";
               }
             ]

@@ -328,6 +328,7 @@
 
     gaming = {
       enable = true;
+      displayLayout = "nvidia";
 
       gamescopeResolution = {
         height = 2160;
