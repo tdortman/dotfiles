@@ -471,10 +471,6 @@
       settings.General.Experimental = true;
     };
 
-    firmware = with pkgs; [
-      rtl8761b-firmware
-    ];
-
     logitech.wireless.enable = true;
 
     nvidia.prime = {
