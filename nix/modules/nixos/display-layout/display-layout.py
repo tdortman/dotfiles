@@ -17,7 +17,7 @@ LAYOUTS = CONFIG["layouts"]
 MANAGED = CONFIG["managed"]
 LOGIN = CONFIG["login"]
 DDC_ENABLE = CONFIG["ddcEnable"]
-MODES = ["cycle"] + [layout["name"] for layout in LAYOUTS]
+MODES = ["cycle", "current"] + [layout["name"] for layout in LAYOUTS]
 
 
 class PrepareError(Exception):
@@ -55,6 +55,7 @@ def usage():
         lines.append("  " + layout["name"] + "   " + ", ".join(parts))
     lines += [
         "  cycle  switch to the next layout using the live state (default)",
+        "  current  print the name of the layout matching the live state; fails when none does",
         "",
         "Cycle compares the full live state against every layout in order with wraparound and falls back to "
         + LOGIN
@@ -185,16 +186,19 @@ def state_matches(selected, live):
     return True
 
 
-def cycle_target(live):
-    current = None
+def current_layout(live):
     for index, layout in enumerate(LAYOUTS):
         try:
             selected = prepare(layout, live)
         except PrepareError:
             continue
         if state_matches(selected, live):
-            current = index
-            break
+            return index
+    return None
+
+
+def cycle_target(live):
+    current = current_layout(live)
     if current is None:
         return LOGIN
     return LAYOUTS[(current + 1) % len(LAYOUTS)]["name"]
@@ -347,6 +351,12 @@ def main():
         print(usage(), file=sys.stderr, end="")
         return 2
     live = by_name(kscreen_snapshot())
+    if mode == "current":
+        current = current_layout(live)
+        if current is None:
+            fail("the live state matches no configured layout.")
+        print(LAYOUTS[current]["name"])
+        return 0
     if mode == "cycle":
         mode = cycle_target(live)
     apply_layout(next(layout for layout in LAYOUTS if layout["name"] == mode), live)

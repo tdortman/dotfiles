@@ -67,7 +67,7 @@ let
 
       name = lib.mkOption {
         type = lib.types.strMatching nameRegex;
-        description = "Layout name used on the display-layout command line. Must match ^[A-Za-z0-9_-]+$, must not be cycle, help, -h, or --help, and must be unique across layouts.";
+        description = "Layout name used on the display-layout command line. Must match ^[A-Za-z0-9_-]+$, must not be cycle, current, help, -h, or --help, and must be unique across layouts.";
       };
 
       outputs = lib.mkOption {
@@ -136,6 +136,7 @@ let
   };
   reservedNames = [
     "cycle"
+    "current"
     "help"
     "-h"
     "--help"
@@ -166,7 +167,7 @@ let
   validation = [
     {
       assertion = !builtins.any (layout: builtins.elem layout.name reservedNames) cfg.layouts;
-      message = "custom.display-layout.layouts names must not be cycle, help, -h, or --help.";
+      message = "custom.display-layout.layouts names must not be cycle, current, help, -h, or --help.";
     }
     {
       assertion = builtins.length layoutNames == builtins.length (lib.unique layoutNames);

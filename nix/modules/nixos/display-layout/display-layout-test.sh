@@ -399,6 +399,10 @@ check "wrap disables stage primary via disable" 0 "" "output.HDMI-A-5.disable"
 fixture "$PRE_UNKNOWN" "$PRE_DESK"; run
 check "unknown whole state falls back to login" 0 "" "output.DP-1.enable"
 check "fallback disables extra managed" 0 "" "output.DP-3.disable"
+fixture "$PRE_UNKNOWN" "$PRE_UNKNOWN"; run current
+check "current fails on unknown state without changes" 1 "matches no configured layout" "!output."
+fixture "$PRE_ALT" "$PRE_ALT"; run current
+check "current names the live layout without changes" 0 "desk-alt" "!output."
 
 fixture "$PRE_STAGE_REQMISS" "$PRE_STAGE_REQMISS"; run stage
 check "non-primary disconnected fails before mutation" 1 "!empty" "!calls"
