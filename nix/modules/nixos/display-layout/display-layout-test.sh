@@ -1,23 +1,21 @@
-#!/usr/bin/env bash
+#!/usr/bin/env nix-shell
+#!nix-shell -i bash -p bash git jq nix python3
+# shellcheck shell=bash
 # Behavioral tests for generalized full display-layouts.
 # Layouts carry full output lists (priority 1 = primary flag, others 2..N in
 # list order); auto row bottom-aligned, explicit position overrides. All
 # listed outputs are required: a disconnected output fails before mutation.
 # Cycle compares whole managed state with login fallback; managed-absent
 # disabled when present, unmanaged untouched.
-# DDC stays disabled here (hardware-verified separately);
-# kscreen-doctor/ddcutil are faked via namespace bind over store paths and
-# /sys is a fixture bind, so the real generated binary runs unmodified. No
-# host GPU dependence. Needs bash + jq + nix (+ unshare userns for runtime half).
-# Run: bash nix/modules/nixos/display-layout/display-layout-test.sh
+# DDC stays disabled here (hardware-verified separately). The real script runs
+# with the config the module generates, with kscreen-doctor faked on PATH and
+# /sys replaced by a fixture tree, so there is no host GPU dependence.
+# NIXPKGS overrides the nixpkgs of the flake.
+# Run: nix/modules/nixos/display-layout/display-layout-test.sh
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null || { cd -- "$HERE/../../../.." && pwd; })
-MODULE="$ROOT/nix/modules/nixos/display-layout/default.nix"
-[[ -f "$MODULE" ]] || { echo "SKIP: module not found: $MODULE"; exit 2; }
-command -v jq >/dev/null || { echo "SKIP: jq not on PATH"; exit 2; }
-command -v nix >/dev/null || { echo "SKIP: nix not on PATH"; exit 2; }
+NIXPKGS="${NIXPKGS:-$(nix eval --impure --raw --expr "(builtins.getFlake \"git+file://$(git -C "$HERE" rev-parse --show-toplevel)\").inputs.nixpkgs.outPath")}"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -26,20 +24,25 @@ COUNT="$TMP/count"
 FAIL=0
 
 # mk_frag <file> <display-layout-config-nix>: minimal system evaluating only
-# the package output, so invalid configs fail at package build evaluation.
+# the package's config file, so invalid configs fail at package evaluation.
 mk_frag() {
   cat >"$1" <<EOF
-let flake = builtins.getFlake "git+file://${ROOT}";
-in (flake.inputs.nixpkgs.lib.nixosSystem {
+(import $NIXPKGS/nixos/lib/eval-config.nix {
   system = "x86_64-linux";
   modules = [
-    $MODULE
+    $HERE/default.nix
     { custom.display-layout = {
 $2
     }; }
   ];
-}).config.system.build.displayLayout
+}).config.system.build.displayLayout.configFile.text
 EOF
+}
+
+# eval_frag <frag>: print the generated config. Evaluation only, so that it works
+# in a build sandbox, which has no Nix store to write to.
+eval_frag() {
+  HOME="$TMP" nix --extra-experimental-features nix-command --store dummy:// eval --impure --raw -f "$1"
 }
 
 MAIN_CFG='
@@ -141,63 +144,13 @@ mk_frag "$TMP/pinned.nix" "$PINNED_CFG"
 mk_frag "$TMP/scaled.nix" "$SCALED_CFG"
 mk_frag "$TMP/solo.nix" "$SOLO_CFG"
 
-BIN_MAIN=""
-BIN_PINNED=""
-BIN_SCALED=""
-BIN_SOLO=""
-if ! OUT_MAIN=$(nix build --impure --no-link --print-out-paths -f "$TMP/main.nix" 2>"$TMP/main-build.err" | tail -n 1); then
-  echo "FAIL: main config did not build (generalized schema?): $(head -c 300 "$TMP/main-build.err")"
-  FAIL=1
-else
-  BIN_MAIN="$OUT_MAIN/bin/display-layout"
-fi
-if ! OUT_PINNED=$(nix build --impure --no-link --print-out-paths -f "$TMP/pinned.nix" 2>"$TMP/pinned-build.err" | tail -n 1); then
-  echo "FAIL: pinned config did not build: $(head -c 300 "$TMP/pinned-build.err")"
-  FAIL=1
-else
-  BIN_PINNED="$OUT_PINNED/bin/display-layout"
-fi
-if ! OUT_SCALED=$(nix build --impure --no-link --print-out-paths -f "$TMP/scaled.nix" 2>"$TMP/scaled-build.err" | tail -n 1); then
-  echo "FAIL: scaled config did not build: $(head -c 300 "$TMP/scaled-build.err")"
-  FAIL=1
-else
-  BIN_SCALED="$OUT_SCALED/bin/display-layout"
-fi
-if ! OUT_SOLO=$(nix build --impure --no-link --print-out-paths -f "$TMP/solo.nix" 2>"$TMP/solo-build.err" | tail -n 1); then
-  echo "FAIL: solo config did not build: $(head -c 300 "$TMP/solo-build.err")"
-  FAIL=1
-else
-  BIN_SOLO="$OUT_SOLO/bin/display-layout"
-fi
-[[ -n "$BIN_MAIN" && -f "$BIN_MAIN" ]] || BIN_MAIN=""
-[[ -n "$BIN_PINNED" && -f "$BIN_PINNED" ]] || BIN_PINNED=""
-[[ -n "$BIN_SCALED" && -f "$BIN_SCALED" ]] || BIN_SCALED=""
-[[ -n "$BIN_SOLO" && -f "$BIN_SOLO" ]] || BIN_SOLO=""
-ACTIVE_BIN="$BIN_MAIN"
-
-# collect_targets <bin> <name>: store files for <name> referenced by <bin>
-# plus the canonical flake path, one per line. Best effort, never fails.
-collect_targets() {
-  local bin="$1" name="$2" d canon=""
-  [[ -n "$bin" && -f "$bin" ]] || return 0
-  grep -o '/nix/store/[a-z0-9][a-z0-9._-]*/bin' "$bin" 2>/dev/null | sort -u | while read -r d; do
-    if [[ -e "$d/$name" ]]; then printf '%s\n' "$d/$name"; fi
-  done || true
-  if [[ "$name" == "kscreen-doctor" ]]; then
-    canon=$(nix eval --impure --raw --expr "(builtins.getFlake \"git+file://${ROOT}\").inputs.nixpkgs.legacyPackages.x86_64-linux.kdePackages.libkscreen + \"/bin/kscreen-doctor\"" 2>/dev/null || true)
-  elif [[ "$name" == "ddcutil" ]]; then
-    canon=$(nix eval --impure --raw --expr "(builtins.getFlake \"git+file://${ROOT}\").inputs.nixpkgs.legacyPackages.x86_64-linux.ddcutil + \"/bin/ddcutil\"" 2>/dev/null || true)
-  fi
-  if [[ -n "$canon" && -e "$canon" ]]; then printf '%s\n' "$canon"; fi
-  return 0
-}
-
-KS_TARGETS=$( { [[ -n "$BIN_MAIN" ]] && collect_targets "$BIN_MAIN" kscreen-doctor; [[ -n "$BIN_PINNED" ]] && collect_targets "$BIN_PINNED" kscreen-doctor; [[ -n "$BIN_SCALED" ]] && collect_targets "$BIN_SCALED" kscreen-doctor; [[ -n "$BIN_SOLO" ]] && collect_targets "$BIN_SOLO" kscreen-doctor; } | sort -u || true)
-DDC_TARGETS=$( { [[ -n "$BIN_MAIN" ]] && collect_targets "$BIN_MAIN" ddcutil; [[ -n "$BIN_PINNED" ]] && collect_targets "$BIN_PINNED" ddcutil; [[ -n "$BIN_SCALED" ]] && collect_targets "$BIN_SCALED" ddcutil; [[ -n "$BIN_SOLO" ]] && collect_targets "$BIN_SOLO" ddcutil; } | sort -u || true)
+for config in main pinned scaled solo; do
+  eval_frag "$TMP/$config.nix" >"$TMP/$config.json"
+done
 
 setup_fakes() {
   mkdir -p "$TMP/bin"
-  cat >"$TMP/fake-kscreen" <<'EOF'
+  cat >"$TMP/bin/kscreen-doctor" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-j" ]]; then
   c=$(cat "$KSCREEN_COUNT" 2>/dev/null || echo 0)
@@ -208,57 +161,19 @@ fi
 echo "kscreen-doctor $*" >>"$KSCREEN_CALLS"
 exit "${KSCREEN_SET_EXIT:-0}"
 EOF
-  chmod +x "$TMP/fake-kscreen"
-  cat >"$TMP/fake-ddcutil" <<'EOF'
+  cat >"$TMP/bin/ddcutil" <<'EOF'
 #!/usr/bin/env bash
 echo "ddcutil $*" >>"$KSCREEN_CALLS"
 exit "${DDC_EXIT:-0}"
 EOF
-  chmod +x "$TMP/fake-ddcutil"
+  chmod +x "$TMP/bin/"*
   FAKESYS="$TMP/fakesys"
   rm -rf "$FAKESYS"
   mkdir -p "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-1" \
     "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-2" \
     "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-3" \
     "$FAKESYS/bus/pci/devices/0000:00:0b.0/drm/card1/card1-HDMI-A-5"
-  cat >"$TMP/ns-run.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-mount --bind "$FAKESYS" /sys || { echo "test-harness: cannot bind fake /sys" >&2; exit 99; }
-if [[ -n "${KS_TARGETS:-}" ]]; then
-  while IFS= read -r t; do
-    [[ -n "$t" && -e "$t" ]] || continue
-    mount --bind "$FAKE_KS" "$t" || { echo "test-harness: cannot bind fake kscreen-doctor over $t" >&2; exit 99; }
-  done <<<"$KS_TARGETS"
-fi
-if [[ -n "${DDC_TARGETS:-}" ]]; then
-  while IFS= read -r t; do
-    [[ -n "$t" && -e "$t" ]] || continue
-    mount --bind "$FAKE_DDC" "$t" || true
-  done <<<"$DDC_TARGETS"
-fi
-exec "$ACTIVE_BIN" "$@"
-EOF
-  chmod +x "$TMP/ns-run.sh"
-}
-
-probe_ns() { # mount-namespace probe gating the fake-/sys + store-bind runtime half
-  NS_OK=0
-  if command -v unshare >/dev/null; then
-    local probe_target=""
-    probe_target=$(head -n 1 <<<"$KS_TARGETS" || true)
-    # The bash that unshare starts expands these, not this script.
-    # shellcheck disable=SC2016
-    if [[ -z "$probe_target" ]]; then
-      if FAKESYS="$FAKESYS" unshare --user --map-root-user --mount --propagation private bash -c 'mount --bind "$FAKESYS" /sys && test -d /sys/bus/pci/devices' 2>/dev/null; then
-        NS_OK=1
-      fi
-    else
-      if FAKESYS="$FAKESYS" FAKE_KS="$TMP/fake-kscreen" REAL_KS="$probe_target" unshare --user --map-root-user --mount --propagation private bash -c 'mount --bind "$FAKESYS" /sys && mount --bind "$FAKE_KS" "$REAL_KS" && test -d /sys/bus/pci/devices' 2>/dev/null; then
-        NS_OK=1
-      fi
-    fi
-  fi
+  sed "s|/sys/bus|$FAKESYS/bus|g" "$HERE/display-layout.py" >"$TMP/display-layout.py"
 }
 
 # fixture <pre-json> <post-json>: reset boundary state
@@ -270,12 +185,12 @@ fixture() {
   unset KSCREEN_SET_EXIT DDC_EXIT || true
 }
 
-# run <args...>: exec ACTIVE_BIN in namespace with fakes
+# run <args...>: run display-layout with ACTIVE_CONFIG and the fakes
 run() {
   : >"$CALLS"
   echo 0 >"$COUNT"
   set +e
-  OUT=$(FAKESYS="$FAKESYS" FAKE_KS="$TMP/fake-kscreen" FAKE_DDC="$TMP/fake-ddcutil" KS_TARGETS="$KS_TARGETS" DDC_TARGETS="$DDC_TARGETS" ACTIVE_BIN="$ACTIVE_BIN" KSCREEN_PRE="$TMP/pre.json" KSCREEN_POST="$TMP/post.json" KSCREEN_COUNT="$COUNT" KSCREEN_CALLS="$CALLS" unshare --user --map-root-user --mount --propagation private bash "$TMP/ns-run.sh" "$@" 2>&1)
+  OUT=$(PATH="$TMP/bin:$PATH" KSCREEN_PRE="$TMP/pre.json" KSCREEN_POST="$TMP/post.json" KSCREEN_COUNT="$COUNT" KSCREEN_CALLS="$CALLS" python3 "$TMP/display-layout.py" "$ACTIVE_CONFIG" "$@" 2>&1)
   RC=$?
   set -e
 }
@@ -293,10 +208,10 @@ check() { # <name> <rc-want> <out-needle|!empty> <calls-needle|!calls-needle|!ca
   if [[ "$ok" == "1" ]]; then echo "ok: $name"; else echo "FAIL: $name (rc=$RC out='$OUT' calls='$(tr '\n' ';' <"$CALLS")')"; FAIL=1; fi
 }
 
-expect_fail() { # <name> <frag>: package build evaluation must reject config
+expect_fail() { # <name> <frag>: package evaluation must reject config
   local name="$1" frag="$2" rc=0 err=""
   set +e
-  err=$(nix build --impure --no-link -f "$frag" 2>&1 >/dev/null)
+  err=$(eval_frag "$frag" 2>&1 >/dev/null)
   rc=$?
   set -e
   if [[ "$rc" -ne 0 ]] && grep -Fq "display-layout" <<<"$err"; then echo "ok: $name";
@@ -365,10 +280,7 @@ PRE_S2=$(snap "$DP1_S2,$DP2_DIS,$DP3_DIS,$HDMI_DIS,$SPARE_DIS,$UNMANAGED")
 
 setup_fakes
 
-probe_ns
-
-if [[ "$NS_OK" == "1" && -n "$BIN_MAIN" ]]; then
-ACTIVE_BIN="$BIN_MAIN"
+ACTIVE_CONFIG="$TMP/main.json"
 fixture "$PRE_DESK" "$PRE_STAGE"; run stage
 check "3-monitor auto bottom alignment applies" 0 "" "output.HDMI-A-5.enable"
 check "3-monitor leftmost position" 0 "" "output.HDMI-A-5.position.0,120"
@@ -417,19 +329,15 @@ mv "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-1.hidden" "$FAKESYS
 fixture "$PRE_DESK" "$PRE_DESK"; run desk-alt
 check "compositor rejection fails visibly" 1 "!empty" "output.DP-3.enable"
 
-if [[ -n "$BIN_PINNED" ]]; then
-ACTIVE_BIN="$BIN_PINNED"
+ACTIVE_CONFIG="$TMP/pinned.json"
 fixture "$PRE_DESK" "$PRE_PINNED_POST"; run pinned
 check "explicit position overrides auto" 0 "" "output.DP-1.position.0,10"
 check "explicit second position verbatim" 0 "" "output.DP-2.position.200,30"
 check "explicit priorities kept" 0 "" "output.DP-1.priority.1"
 check "explicit second priority" 0 "" "output.DP-2.priority.2"
 check "explicit leaves unmanaged untouched" 0 "" "!DP-9"
-ACTIVE_BIN="$BIN_MAIN"
-fi
 
-if [[ -n "$BIN_SCALED" ]]; then
-ACTIVE_BIN="$BIN_SCALED"
+ACTIVE_CONFIG="$TMP/scaled.json"
 # Lo matches desk geometry; hi halves DP-1 to logical 50x50.
 fixture "$PRE_DESK" "$PRE_HI"; run hi
 check "target scale applied in same transaction" 0 "" "output.DP-1.scale.2"
@@ -442,26 +350,10 @@ check "ignored scale change fails postcondition" 1 "!empty" "output.DP-1.scale.2
 fixture "$PRE_HI" "$PRE_DESK"; run cycle
 check "cycle wraps scaled hi to lo" 0 "" "output.DP-1.position.0,100"
 check "cycle restores layout scale" 0 "" "output.DP-1.scale.1"
-ACTIVE_BIN="$BIN_MAIN"
-fi
 
-if [[ -n "$BIN_SOLO" ]]; then
-ACTIVE_BIN="$BIN_SOLO"
+ACTIVE_CONFIG="$TMP/solo.json"
 fixture "$PRE_S2" "$PRE_S1"; run cycle
 check "cycle distinguishes scale-only layouts" 0 "" "output.DP-1.scale.1"
-ACTIVE_BIN="$BIN_MAIN"
-fi
-
-else
-  if [[ "$NS_OK" != "1" ]]; then
-    echo "FAIL: runtime cases need a mount namespace (unshare + userns) for fake /sys and store binds"
-    FAIL=1
-  fi
-  if [[ -z "$BIN_MAIN" ]]; then
-    echo "FAIL: runtime cases need main binary (see build failure above)"
-    FAIL=1
-  fi
-fi
 
 mk_frag "$TMP/bad-dup-conn.nix" '
       enable = true;

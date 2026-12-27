@@ -36,6 +36,8 @@ let
     );
     pkgs.writeShellApplication {
       name = "display-layout";
+      # Lets display-layout-test.sh read the config by evaluation alone.
+      passthru.configFile = configFile;
 
       runtimeInputs = [
         pkgs.kdePackages.libkscreen

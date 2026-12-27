@@ -1,12 +1,13 @@
-#!/usr/bin/env bash
+#!/usr/bin/env nix-shell
+#!nix-shell -i bash -p bash jq
+# shellcheck shell=bash
 # Regression tests for hdr-toggle.sh: HDR must follow the Plasma primary
 # output (kscreenctl "primary"), never a hardcoded connector.
-# Needs only bash + jq. Run:  bash nix/modules/nixos/hdr/hdr-toggle-test.sh
+# Run: nix/modules/nixos/hdr/hdr-toggle-test.sh
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="${HDR_TOGGLE_UNDER_TEST:-$HERE/hdr-toggle.sh}"
-command -v jq >/dev/null || { echo "SKIP: jq not on PATH"; exit 2; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
