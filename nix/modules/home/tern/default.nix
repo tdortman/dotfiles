@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
@@ -59,6 +60,16 @@ in
 
   config = lib.mkIf cfg.enable {
     home = {
+      # Tern and omp replace an environment that does not match their Ghidra with a real
+      # directory, which home.file would refuse to overwrite.
+      activation.ternPyghidra = inputs.home-manager.lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        run mkdir -p "$HOME/.omp/agent/ghidra"
+        for env in ${pkgs.custom.tern.pyghidra}/pyghidra-*; do
+          run rm -rf "$HOME/.omp/agent/ghidra/''${env##*/}"
+          run ln -s "$env" "$HOME/.omp/agent/ghidra/"
+        done
+      '';
+
       # A Tern release that breaks one of the plugins fails the home's build, and so does an
       # agy-account that no longer rotates the accounts of Tern's Antigravity agents.
       extraDependencies = [

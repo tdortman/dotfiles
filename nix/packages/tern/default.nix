@@ -4,10 +4,12 @@
   fetchurl,
   autoPatchelfHook,
   bubblewrap,
+  callPackage,
   desktop-file-utils,
   glib,
   glib-networking,
   gsettings-desktop-schemas,
+  jdk25,
   libGL,
   libnotify,
   libsecret,
@@ -25,6 +27,10 @@
   zenity,
 }:
 
+let
+  ghidra = callPackage ./ghidra.nix { };
+  pyghidra = callPackage ./pyghidra.nix { inherit ghidra; };
+in
 stdenv.mkDerivation (finalAttrs: {
   pname = "tern";
   version = "1.0.5";
@@ -53,6 +59,7 @@ stdenv.mkDerivation (finalAttrs: {
     # Without the schemas GTK reports -1 DPI on Wayland, breaking WebKit page
     # geometry and font sizing; glib-networking is WebKit's TLS backend.
     # PATH supplies sandboxing, credentials, desktop integration and profiling.
+    # The disassembler otherwise downloads a generic Linux Ghidra and JDK.
     makeWrapper $out/lib/tern/tern $out/bin/tern \
       --prefix PATH : ${
         lib.makeBinPath [
@@ -66,6 +73,8 @@ stdenv.mkDerivation (finalAttrs: {
           zenity
         ]
       } \
+      --set GHIDRA_INSTALL_DIR ${ghidra}/lib/ghidra \
+      --set JAVA_HOME ${jdk25}/lib/openjdk \
       --prefix GIO_EXTRA_MODULES : ${glib-networking}/lib/gio/modules \
       --prefix XDG_DATA_DIRS : ${gsettings-desktop-schemas}/share/gsettings-schemas/${gsettings-desktop-schemas.name}
 
@@ -106,6 +115,8 @@ stdenv.mkDerivation (finalAttrs: {
     wayland
     webkitgtk_4_1
   ];
+
+  passthru = { inherit ghidra pyghidra; };
 
   meta = {
     description = "GPU-accelerated terminal emulator";

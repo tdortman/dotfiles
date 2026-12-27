@@ -116,7 +116,8 @@
             let
               hook = ''
                 unset XDG_DATA_HOME
-                export GHIDRA_INSTALL_DIR="${pkgs.ghidra}/lib/ghidra"
+                # Tern and omp share one PyGhidra environment, which is tied to this Ghidra.
+                export GHIDRA_INSTALL_DIR="${pkgs.custom.tern.ghidra}/lib/ghidra"
                 export JAVA_HOME="${pkgs.jdk25}/lib/openjdk"
                 export LD_LIBRARY_PATH="${
                   lib.makeLibraryPath [

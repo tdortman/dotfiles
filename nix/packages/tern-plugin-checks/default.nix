@@ -29,7 +29,8 @@ in
 # Each check in checks/ drives a headless Tern that loads the plugins of
 # home/dot_config/tern/plugins and the Material icon plugins as a window does,
 # and fails this build when a plugin, the shim Antigravity runs behind or its hook
-# agy-shell-changes no longer does what its check looks for.
+# agy-shell-changes no longer does what its check looks for, or when the disassembler no
+# longer starts the packaged Ghidra.
 runCommand "tern-plugin-checks"
   {
     nativeBuildInputs = [
@@ -57,7 +58,7 @@ runCommand "tern-plugin-checks"
     done
 
     for check in ${./.}/checks/*.sh; do
-      bash $check ${lib.getExe custom.tern} plugins ${shim} ${shell-changes}
+      bash $check ${lib.getExe custom.tern} plugins ${shim} ${shell-changes} ${custom.tern.pyghidra}
     done
 
     touch $out

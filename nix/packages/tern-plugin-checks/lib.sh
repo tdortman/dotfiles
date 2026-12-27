@@ -15,6 +15,8 @@ export STENCIL_FIXTURE_ROOT=$work/checkout/app/tern
 # Panes run the shell `chat` types into.
 SHELL=$(command -v bash)
 export SHELL
+# More arguments for `tern serve`; a check that needs some sets them before `start`.
+serve_args=()
 
 mkdir -p "$TERN_CONFIG_DIR" "$STENCIL_FIXTURE_ROOT" "$work/checkout/app/tern-plugins" "$folder"
 cp -rL "$2" "$work/checkout/app/tern-plugins/fixtures"
@@ -40,7 +42,7 @@ ctl() {
 
 # start: a headless Tern with a shell in $folder, without plugins.
 start() {
-  (cd "$folder" && exec "$tern" serve --control "$work/ctl.sock" --out "$work/shots") \
+  (cd "$folder" && exec "$tern" serve --control "$work/ctl.sock" --out "$work/shots" "${serve_args[@]}") \
     >"$work/serve.log" 2>&1 &
   serve=$!
   trap '"$tern" ctl --control "$work/ctl.sock" quit >/dev/null 2>&1 || kill "$serve"; wait; rm -rf "$work"' EXIT
