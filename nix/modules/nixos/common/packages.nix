@@ -37,7 +37,6 @@
       custom.lathe
       custom.ovnfs
       custom.rea
-      custom.shiru
       custom.tern
       deadnix
       delta
@@ -123,6 +122,7 @@
       secretspec
       shellcheck
       shfmt
+      shiru
       silicon
       sqlite
       sqlitebrowser

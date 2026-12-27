@@ -73,7 +73,7 @@ let
       "x-scheme-handler/mailto"
       "x-scheme-handler/mid"
     ]
-    // opens "com.github.rockinchaos.shiru" [ "x-scheme-handler/magnet" ];
+    // opens "shiru" [ "x-scheme-handler/magnet" ];
   opens = app: types: lib.genAttrs types (_: "${app}.desktop");
 in
 {
