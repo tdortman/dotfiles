@@ -498,7 +498,7 @@ def keeps_quota_groups_apart():
     home.script(exhausted=[f"{A} claude-x"])
     assert client.prompt("one")[1].endswith(f"{B} answers turn 1 on claude-x\n")
     listed = home.listed()
-    assert listed[0].startswith(f"  {A}  out of quota: Claude/GPT until"), listed
+    assert listed[0].startswith(f"  {A}  out of quota: Claude/GPT for "), listed
     # The first account still serves Gemini models.
     client.call("session/set_model", {**model, "modelId": "gemini-x"})
     home.script(exhausted=[f"{A} claude-x", f"{B} gemini-x"])
@@ -671,11 +671,11 @@ def lists_remaining_quota():
     ], lines
     lines = lines[2:]
     # An empty quota is a cooldown until its reset, so the next prompt goes elsewhere.
-    assert lines[0].startswith(f"  {A}  out of quota: Gemini until "), lines
+    assert lines[0].startswith(f"  {A}  out of quota: Gemini for "), lines
     # One line per limit, each with a bar of what is left, the group named once.
     weekly, five_hour = lines[1].split(), lines[2].split()
     assert weekly[:2] == ["Gemini", "weekly"] and weekly[3] == "42%", lines
-    assert five_hour[0] == "5h" and five_hour[2:4] == ["0%", "resets"], lines
+    assert five_hour[0] == "5h" and five_hour[2:5] == ["0%", "resets", "in"], lines
     assert lines[3].split()[:2] == ["Claude/GPT", "weekly"], lines
     assert lines[4].split()[0] == "5h" and lines[4].endswith("100%"), lines
     # The bars start in one column.

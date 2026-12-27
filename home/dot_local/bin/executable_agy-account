@@ -236,9 +236,15 @@ def ranked(state: dict, group: str = GEMINI) -> list[str]:
 
 
 def clock(until: float) -> str:
-    # A weekday alone reads as today or tomorrow once the time is most of a week away.
-    day = "%a %d %b" if until - time.time() > 6 * 86400 else "%a"
-    return time.strftime(f"{day} %H:%M", time.localtime(until))
+    return time.strftime("%a %d/%m %H:%M", time.localtime(until))
+
+
+def ahead(until: float) -> str:
+    """The time left as omp writes it: 3d9h, 1h19m or 19m."""
+    hours, minutes = divmod(max(int(until - time.time()) // 60, 1), 60)
+    days, hours = divmod(hours, 24)
+    units = {"d": days, "h": hours} if days else {"h": hours, "m": minutes}
+    return "".join(f"{count}{unit}" for unit, count in units.items() if count)
 
 
 def pick(
@@ -1515,13 +1521,9 @@ def resets_at(until: float) -> tuple[str, str]:
         short = time.strftime("%a %H:%M", then)
     else:
         short = f"{then.tm_mday} {time.strftime('%b', then)}"
-    minutes = max(int(until - now) // 60, 0)
-    days, minutes = divmod(minutes, 24 * 60)
-    hours, minutes = divmod(minutes, 60)
-    ahead = f"{days}d{hours}h" if days else f"{hours}h{minutes}m"
     return (
         f"resets {short}",
-        f"Resets {time.strftime('%a %d %b %Y, %H:%M', then)} (in {ahead})",
+        f"Resets {time.strftime('%a %d %b %Y, %H:%M', then)} (in {ahead(until)})",
     )
 
 
@@ -1645,7 +1647,7 @@ def list_accounts() -> None:
         if number:
             console.print()
         out = [
-            f"{group} until {clock(until)}"
+            f"{group} for {ahead(until)}"
             for group in (GEMINI, THIRD_PARTY)
             if (until := state["exhausted"].get(mark_key(email, group), 0)) > now
         ]
@@ -1682,7 +1684,7 @@ def limit_table(limits: list[Limit]) -> Table:
             Text(window),
             bar,
             Text(f"{percent}%", style=color),
-            Text(f"resets {clock(until)}" if until else "", style="dim"),
+            Text(f"resets in {ahead(until)}" if until else "", style="dim"),
         )
         last = group
     return table
