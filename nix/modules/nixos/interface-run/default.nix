@@ -5,43 +5,6 @@
 }:
 
 let
-  mkDirectRunner =
-    {
-      name,
-      namespace,
-      logPrefix ? name,
-      startUnits ? [ ],
-    }:
-    let
-      runText =
-        builtins.replaceStrings
-          [
-            "@namespace@"
-            "@logPrefix@"
-            "@startUnits@"
-          ]
-          [
-            namespace
-            logPrefix
-            (lib.concatStringsSep " " startUnits)
-          ]
-          (builtins.readFile ./direct-run.sh);
-    in
-    {
-      runPackage = pkgs.writeShellApplication {
-        inherit name;
-
-        runtimeInputs = [
-          pkgs.coreutils
-          pkgs.iproute2
-          pkgs.systemd
-          pkgs.util-linux
-        ];
-
-        text = runText;
-      };
-    };
-
   mkVethRunner =
     {
       defaultInterface,
@@ -117,6 +80,6 @@ in
   };
 
   config.custom.interface-run.lib = {
-    inherit mkDirectRunner mkVethRunner;
+    inherit mkVethRunner;
   };
 }
