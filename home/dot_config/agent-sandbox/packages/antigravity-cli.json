@@ -41,6 +41,7 @@
       { "path": "~/.cache/antigravity", "access": "all", "comment": "global_package" },
       { "path": "~/.config/antigravity", "access": "read", "comment": "global_package" },
       { "path": "~/.gemini/antigravity-cli", "access": "execute", "comment": "global_package" },
+      { "path": "~/.local/bin/agy-shell-changes", "access": "execute", "comment": "global_package" },
       { "path": "~/.local/bin/agy-spotlight", "access": "execute", "comment": "global_package" },
       { "path": "~/.local/share/containers/storage/db.sql", "access": "read_write", "comment": "global_package" },
       { "path": "~/dotfiles/home/dot_gemini", "access": "read", "comment": "global_package" },

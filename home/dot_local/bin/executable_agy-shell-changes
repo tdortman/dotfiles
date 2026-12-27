@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""A hook of `agy` that finds the lines a command changed in the git repositories a chat works in. `tern-agy-acp`
+shows them as edits under the command, since Tern counts only what is reported as an edit.
+
+It runs before and after each command, and after each edit. A chat and its subagents work in the same files at once,
+so they share a snapshot of each repository that moves on with every change told of: none is told of twice, though of
+two commands at once the one that ends first is given what both did until then.
+
+shortcut: only text files of up to 1 MB that git does not ignore, in the repositories of the chat's workspaces, and only
+what a command did before agy put it in the background. Watch the files themselves if that misses too much.
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+BIG = 1 << 20
+# shortcut: Tern gets a card for each file, so a command that writes more shows only these; raise it if Tern copes.
+FILES = 300
+
+
+class Repository:
+    def __init__(self, root: str, index: str, objects: str, shared: Path):
+        self.root, self.index = root, index
+        name = hashlib.sha256(root.encode()).hexdigest()[:16]
+        self.state, self.lock = shared / name, shared / f"{name}.lock"
+        # The repository is only read: what a snapshot adds goes to the folder of the state.
+        self.env = {
+            **os.environ,
+            "GIT_INDEX_FILE": str(self.state / "index"),
+            "GIT_OBJECT_DIRECTORY": str(self.state / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+        }
+
+    def git(self, *args: str, given: bytes = b"", check: bool = True) -> bytes:
+        command = ["git", "-C", self.root, "--literal-pathspecs"]
+        command += ["-c", f"core.bigFileThreshold={BIG}"]
+        command += ["-c", "core.fsmonitor=false", "-c", "core.safecrlf=false"]
+        return subprocess.run(
+            [*command, *args],
+            env=self.env,
+            input=given,
+            stdout=subprocess.PIPE,
+            check=check,
+        ).stdout
+
+    def head(self) -> str:
+        # Empty before the first commit.
+        return self.git("rev-parse", "-q", "--verify", "HEAD", check=False).decode()
+
+    def snapshot(self) -> str:
+        # A file the sandbox hides cannot be added, and is left as it was.
+        self.git("add", "--update", "--ignore-errors", check=False)
+        listed = self.git("ls-files", "-z", "--others", "--exclude-standard")
+        new = []
+        for name in listed.split(b"\0"):
+            path = os.path.join(os.fsencode(self.root), name)
+            # A name that ends in a slash is a repository of its own.
+            if name and not name.endswith(b"/") and os.path.lexists(path):
+                new += [name] if os.lstat(path).st_size <= BIG else []
+        if new:
+            read = ("--pathspec-from-file=-", "--pathspec-file-nul")
+            self.git(
+                "add", "--ignore-errors", *read, given=b"\0".join(new), check=False
+            )
+        return self.tree()
+
+    def tree(self) -> str:
+        return self.git("write-tree", "--missing-ok").decode().strip()
+
+    def load(self) -> dict:
+        try:
+            state = json.loads((self.state / "state.json").read_text())
+        except FileNotFoundError:
+            return {"running": {}}
+        # A command that was refused or interrupted never ends.
+        running = {
+            call: until
+            for call, until in state["running"].items()
+            if until > time.time()
+        }
+        return {**state, "running": running}
+
+    def save(self, state: dict) -> None:
+        if state["running"]:
+            (self.state / "state.json").write_text(json.dumps(state))
+        else:
+            shutil.rmtree(self.state)
+
+    def start(self, call: dict) -> None:
+        state = self.load()
+        if not state["running"]:
+            # What changed since the last command was not done by one.
+            shutil.rmtree(self.state, ignore_errors=True)
+            (self.state / "objects").mkdir(parents=True)
+            if os.path.exists(self.index):
+                shutil.copy2(self.index, self.state / "index")
+            state |= {"tree": self.snapshot(), "head": self.head()}
+        wait = call["args"].get("WaitMsBeforeAsync") or 0
+        state["running"][call["id"]] = time.time() + wait / 1000 + 60
+        self.save(state)
+
+    def edited(self, path: str) -> None:
+        """Leaves out of what commands did the file an edit changed, which Tern counts already."""
+        state, path = self.load(), os.path.realpath(path)
+        if state["running"] and Path(path).is_relative_to(self.root):
+            name = os.fsencode(os.path.relpath(path, self.root))
+            self.git("update-index", "--add", "--remove", "-z", "--stdin", given=name)
+            self.save({**state, "tree": self.tree()})
+
+    def finish(self, call: dict) -> list[dict]:
+        state = self.load()
+        if "tree" not in state:
+            return []
+        tree, head = self.snapshot(), self.head()
+        moved = self.git("log", "-g", "-1", "--format=%gs") if head else b""
+        # What a pull or a switch to another branch brings is no work of the chat.
+        brought = head != state["head"] and not moved.startswith(b"commit")
+        found = [] if brought else self.changes(state["tree"], tree)
+        state["running"].pop(call["id"], None)
+        self.save({**state, "tree": tree, "head": head})
+        return found
+
+    def changes(self, old: str, new: str) -> list[dict]:
+        compare = ("diff-tree", "-r", "--no-renames", "--ignore-submodules=all")
+        counts = self.git(*compare, "-z", "--numstat", old, new).split(b"\0")[:-1]
+        shown = ("-p", "-U3", "--no-ext-diff", "--no-textconv", "--no-color")
+        # Within a patch each line starts with a mark, so only a header can start like this.
+        patches = re.split(
+            rb"^diff --git .*\n",
+            self.git(*compare, *shown, old, new),
+            flags=re.MULTILINE,
+        )[1:]
+        found = []
+        for count, patch in zip(counts, patches, strict=True):
+            path, hunks = count.split(b"\t", 2)[2].decode(errors="replace"), []
+            lines = patch.decode(errors="replace").split("\n")[:-1]
+            for line in lines:
+                if at := HUNK.match(line):
+                    hunks.append(
+                        {"oldStart": int(at[1]), "newStart": int(at[2]), "lines": []}
+                    )
+                elif hunks:
+                    hunks[-1]["lines"].append(line)
+            kind = {"new": "create", "deleted": "delete"}.get(lines[0].split(" ")[0])
+            # A binary file has no lines to count, nor has one that only changed its mode.
+            if hunks:
+                found.append(
+                    {
+                        "path": os.path.join(self.root, path),
+                        "type": kind or "update",
+                        "hunks": hunks,
+                    }
+                )
+        return found
+
+
+def repositories(folders: list[str], shared: Path) -> list[Repository]:
+    found = {}
+    for folder in folders:
+        asked = ["--show-toplevel", "--git-path", "index", "--git-path", "objects"]
+        told = subprocess.run(
+            ["git", "-C", folder, "rev-parse", "--path-format=absolute", *asked],
+            check=False,  # a folder outside any repository has nothing to compare
+            capture_output=True,
+            text=True,
+        )
+        if told.returncode == 0:
+            root, index, objects = told.stdout.splitlines()
+            found[root] = Repository(root, index, objects, shared)
+    return list(found.values())
+
+
+def main() -> None:
+    event = json.load(sys.stdin)
+    # `agy-account run` sets this for the chats of Tern; a terminal shows no counts.
+    if "AGY_SPOTLIGHT" in os.environ:
+        own, call = Path(event["artifactDirectoryPath"]), event["toolCall"]
+        call["args"] = call.get("args") or {}
+        shared = own.parent / event["rootConversationId"] / ".system_generated"
+        shared /= "shell-changes"
+        shared.mkdir(parents=True, exist_ok=True)
+        folders = {*event["workspacePaths"], event["cwd"]} - {""}
+        found = []
+        for repository in repositories(sorted(folders), shared):
+            with repository.lock.open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if event["hookEventName"] == "PreToolUse":
+                    repository.start(call)
+                elif call["name"] == "run_command":
+                    found += repository.finish(call)
+                else:
+                    repository.edited(call["args"]["Path"])
+        if found:
+            notes = own / ".system_generated" / "shell-changes"
+            notes.mkdir(parents=True, exist_ok=True)
+            note = notes / f"{event['stepIdx']}-{call['id']}.json"
+            note.write_text(json.dumps(found[:FILES]))
+    print("{}")
+
+
+if __name__ == "__main__":
+    main()

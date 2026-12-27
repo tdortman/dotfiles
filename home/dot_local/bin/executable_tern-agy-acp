@@ -66,7 +66,7 @@ seen = set()
 address = "https://subagent.invalid/"
 mention = re.compile(r"`([0-9a-f]{8})(?:-[0-9a-f-]{27})?`")
 cut = re.compile(r"`[0-9a-f-]{0,36}$")
-noted = set()  # notes of agy-spotlight that are shown
+noted = set()  # notes of the hooks agy-spotlight and agy-shell-changes that are shown
 saved = {}  # id of the block that shows a call -> the tokens Spotlight saved there, and the note that tells more
 runs = {}  # session -> its work since the last text, which Tern folds under one header: {"head", "reads"}
 placed = {}  # call id -> (its run, the id of the block that shows it)
@@ -96,17 +96,50 @@ def emit(session_id, update):
     sys.stdout.buffer.write(packed(session_id, update))
 
 
-def shortened(session_id, call):
-    # The file with what the hook agy-spotlight says of a result it shortened, named by step and call id.
+def shortened(session_id, call, hook="spotlight"):
+    # The file with what a hook, agy-spotlight or agy-shell-changes, says of a result, named by step and call id.
     for path in glob.glob(
-        os.path.join(
-            brain, session_id, ".system_generated", "spotlight", call + ".json"
-        )
+        os.path.join(brain, session_id, ".system_generated", hook, call + ".json")
     ):
         if path not in noted:
             noted.add(path)
             return path
     return None
+
+
+def edits(session_id, call, path):
+    # Returns the edits that the hook agy-shell-changes found a command made. Tern counts them under the command, and
+    # finds the command of a subagent only for what the chat itself sends.
+    with open(path, encoding="utf-8") as file:
+        files = json.load(file)
+    while session_id in sessions:
+        session_id = sessions[session_id][0]
+    sent = b""
+    for number, file in enumerate(files):
+        update = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": f"{call}.edit.{number}",
+            "kind": "edit",
+            "title": "Edit " + file["path"],
+            "status": "completed",
+            "locations": [{"path": file["path"]}],
+        }
+        meta = {"toolName": "Edit", "parentToolUseId": call}
+        if file["type"] == "delete":
+            # Tern takes a patch for an edit or a new file, and this for a deleted one.
+            lines = [line[1:] for hunk in file["hunks"] for line in hunk["lines"]]
+            diff = {"type": "diff", "path": file["path"], "newText": ""}
+            diff |= {"oldText": "\n".join(lines) + "\n", "_meta": {"kind": "delete"}}
+            update["content"] = [diff]
+        else:
+            meta["toolResponse"] = {
+                "filePath": file["path"],
+                "structuredPatch": file["hunks"],
+                "type": file["type"],
+            }
+        update["_meta"] = {"claudeCode": meta}
+        sent += packed(session_id, update)
+    return sent
 
 
 def star(session_id, call, path):
@@ -817,7 +850,7 @@ def normalize(line):
         settle(
             session_id
         )  # a chat that is opened again tells its turns apart by their prompts
-    note = None
+    note = changes_made = None
     if kind == "user_message_chunk":
         place(session_id, kind, update)
     if kind == "agent_message_chunk":
@@ -827,12 +860,12 @@ def normalize(line):
         changed = False
     elif kind in ("tool_call", "tool_call_update"):
         call = update.get("toolCallId")
-        if (
-            update.get("status") == "completed"
-            and isinstance(session_id, str)
-            and isinstance(call, str)
-        ):
-            note = shortened(session_id, "*-" + glob.escape(call))
+        if isinstance(session_id, str) and isinstance(call, str):
+            named = "*-" + glob.escape(call)
+            if update.get("status") == "completed":
+                note = shortened(session_id, named)
+            if update.get("status") in ("completed", "failed"):
+                changes_made = shortened(session_id, named, "shell-changes")
         restored = restore(session_id, update)
         changed = normalize_update(session_id, update)
         if changed is False:
@@ -855,6 +888,8 @@ def normalize(line):
         out += json.dumps(message).encode() + b"\n" if changed else line
     if note:
         out += star(shown_in, call, note)
+    if changes_made:
+        out += edits(session_id, call, changes_made)
     if kind in ("tool_call", "tool_call_update") and update.get("status") in (
         "completed",
         "failed",
@@ -1138,9 +1173,13 @@ def replay(child, line):
         if shown is not None:
             emit(session_id, update)
             fail(update)
-            note = shortened(session_id, "{}-*".format(row.get("step_index")))
+            named = "{}-*".format(row.get("step_index"))
+            note = shortened(session_id, named)
             if note:
                 sys.stdout.buffer.write(star(session_id, call_id, note))
+            changes_made = shortened(session_id, named, "shell-changes")
+            if changes_made:
+                sys.stdout.buffer.write(edits(session_id, call_id, changes_made))
     if status == "CANCELED":
         child["stop"] = "cancelled"
 

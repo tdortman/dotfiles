@@ -8,5 +8,23 @@
         ]
       }
     ]
+  },
+  "shell-changes": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          { "command": "\"$HOME/.local/bin/agy-shell-changes\"", "timeout": 20 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          { "command": "\"$HOME/.local/bin/agy-shell-changes\"", "timeout": 20 }
+        ]
+      }
+    ]
   }
 }
