@@ -138,7 +138,10 @@ def shorten(call: dict, result: str, step: Path) -> str | None:
             request["tool"] = "bash"
         ended = ENDED.match(result)
         if ended:
-            request["exitCode"] = int(ended[1])
+            # After about half of such cuts the model fetched what they hid, which costs as much as they save.
+            if ended[1] != "0":
+                return None
+            request["exitCode"] = 0
             result = result[ended.end() :]
         if truncated and not ended:
             request["artifact"] = truncated[1]

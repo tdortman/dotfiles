@@ -916,7 +916,7 @@ def shortens_long_tool_output():
 
     # A command's output is asked for without agy's heading, and what is hidden is kept where the cut says.
     ran = (
-        f"Duration: 2s\nCommand exited with code 3.\n\nCommand output:\n{body}".replace(
+        f"Duration: 2s\nCommand exited with code 0.\n\nCommand output:\n{body}".replace(
             "\n", "\r\n"
         )
     )
@@ -931,9 +931,12 @@ def shortens_long_tool_output():
     assert (got["tool"], got["intent"], got["exitCode"], got["text"]) == (
         "bash",
         "Build it",
-        3,
+        0,
         body,
     ), got
+    # A failure is shown whole.
+    failed = ran.replace("with code 0", "with code 3")
+    assert hook("run_command", {"CommandLine": "make"}, failed) == (None, None)
     # What it saved is left for tern-agy-acp, under the call's id.
     (told,) = (artifacts / ".system_generated/spotlight").glob("7-*.json")
     told = json.loads(told.read_text())
