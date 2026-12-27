@@ -5,6 +5,8 @@
   buildGo127Module,
   installAgentSkills,
   installShellFiles,
+  makeWrapper,
+  util-linux,
 }:
 
 buildGo127Module (finalAttrs: {
@@ -49,6 +51,7 @@ buildGo127Module (finalAttrs: {
   nativeBuildInputs = [
     installAgentSkills
     installShellFiles
+    makeWrapper
   ];
 
   vendorHash = "sha256-WtbC6l/5Y7Nle1eOlNndpG6F/maxNmXvHXNUL9O0FRY=";
@@ -59,6 +62,35 @@ buildGo127Module (finalAttrs: {
       --bash <($out/bin/ovnfs completion bash -c) \
       --fish <($out/bin/ovnfs completion fish -c) \
       --zsh <($out/bin/ovnfs completion zsh -c)
+  '';
+
+  # The daemon keeps written files in memory and loses them when it is killed, as it is whenever
+  # the sandbox it runs in ends.
+  #
+  # A daemon's mount is only visible in the sandbox it runs in, so sandboxes of one project cannot
+  # share a daemon. Each takes the first numbered state directory no other holds, notes it in its
+  # private /tmp, and leaves a process holding the lock until the sandbox ends.
+  postFixup = ''
+    wrapProgram $out/bin/ovnfs --set-default OVNFS_MEMORY 0 --run ${lib.escapeShellArg ''
+      if [[ -n "''${AGENT_SANDBOX_SESSION_ID:-}" && -z "''${OVNFS_STATE:-}" ]]; then
+        exec 9>/tmp/.ovnfs-state.lock
+        ${util-linux}/bin/flock 9
+        if [[ ! -s /tmp/.ovnfs-state ]]; then
+          number=1
+          while mkdir -p "$HOME/.local/state/ovnfs/$number"; do
+            exec 8>"$HOME/.local/state/ovnfs/$number.lock"
+            ${util-linux}/bin/flock -n 8 && break
+            number=$((number + 1))
+          done
+          ${util-linux}/bin/setsid sleep infinity 9>&- </dev/null >/dev/null 2>&1 &
+          exec 8>&-
+          echo "$HOME/.local/state/ovnfs/$number" >/tmp/.ovnfs-state
+        fi
+        exec 9>&-
+        OVNFS_STATE="$(</tmp/.ovnfs-state)"
+        export OVNFS_STATE
+      fi
+    ''}
   '';
 
   ldflags = [

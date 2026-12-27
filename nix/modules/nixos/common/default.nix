@@ -33,6 +33,13 @@
       secrets.login-password.file = "${inputs.self}/nix/secrets/login-password.age";
     };
 
+    # Every ovnfs daemon keeps the files of all its checkouts in its state directory, so sharing that
+    # would let an agent read any repo another one checked out.
+    agent-sandbox.projectDirs = [
+      "~/.local/state/ovnfs"
+      "~/checkouts"
+    ];
+
     boot.initrd.systemd.services.bootvine = {
       after = [ "systemd-vconsole-setup.service" ];
       wants = [ "systemd-vconsole-setup.service" ];
