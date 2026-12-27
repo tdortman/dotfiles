@@ -44,7 +44,7 @@ done
 repo=$work/repo
 git init --quiet "$repo"
 git -C "$repo" -c user.name=Test -c user.email=test@example.com \
-  commit --quiet --allow-empty --message 'Bump `version`'
+  commit --quiet --allow-empty --message "Bump \`version\`"
 ctl git open "$repo" >/dev/null
 ctl git wait >/dev/null
 ctl git select 0 >/dev/null
