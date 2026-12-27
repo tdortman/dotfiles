@@ -82,8 +82,6 @@ in
           faugus-launcher
           # heroic
           winetricks
-
-          gamescope-wsi
         ]
         ++ (
           let
@@ -152,7 +150,11 @@ in
 
     programs = {
       gamemode.enable = true;
-      gamescope.enable = true;
+
+      gamescope = {
+        enable = true;
+        enableWsi = true;
+      };
 
       steam = {
         enable = true;
