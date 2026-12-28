@@ -88,14 +88,14 @@ let
   # Sunbird hooks specific Phoenix builds declared in its web/discord.json
   # and handles the access gate itself.
   sunbird = {
-    version = "0.8.8";
+    version = "0.8.9";
     discordChannel = "stable";
     discordHash = "sha256-UXd5pUiBUTFOCiiwI3ZQm+iWwF7L/iNf0GJpO/kaZN0=";
     discordVersion = "2.0.101652";
 
     loader = fetchurl {
       url = "https://github.com/sunbird-tools/sunbird/releases/download/v${sunbird.version}/libphoenix-linux-x86_64.so";
-      hash = "sha256-QgFrbj4eVytz9mU1rEaR+pLJOy29z207FOHxjli40Iw=";
+      hash = "sha256-7JMmIqLXg+aDLxL01EVzPnSThuEs4goZ4Kyfdvgeswc=";
     };
   };
   # Sunbird's tray runs `python3 -I -c` against PyGObject with the GTK 3 and AppIndicator typelibs.
