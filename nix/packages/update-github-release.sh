@@ -145,15 +145,34 @@ listed_hash() {
   hash=$(nix hash convert --hash-algo sha256 --to sri "$sha256")
 }
 
+# Passes on only the progress bar of a nix running in a pty. Every bar update
+# starts with a carriage return, while a log line ends in `\r\n`, so text is held
+# back until what follows the next carriage return tells which one it was.
+progress_bar() {
+  local chunk held=
+  while IFS= read -r -d $'\r' chunk; do
+    if [[ $chunk == $'\n'* ]]; then
+      chunk=${chunk#$'\n'}
+    elif [[ -n $held ]]; then
+      printf '\r%s' "$held"
+    fi
+    held=$chunk
+  done
+  # nix shows the cursor again on the line of its final error, which is dropped.
+  printf '\r\e[K\e[?25h'
+}
+
 # The hash Nix reports for output $1, whose `<attr>` line must hold the fake one.
-# The build is expected to fail on it; only the reported hash decides success.
-# nix draws its progress bar only on a terminal, so the build runs in script(1)'s
-# pty, which shows it live and records it.
+# The build is expected to fail on it, so nix's messages are shown only when they
+# report no hash. nix draws its progress bar only on a terminal, so the build
+# runs in script(1)'s pty, which records everything.
 built_hash() {
-  SHELL=$BASH script --quiet --flush --command "$(printf '%q ' nix build --no-link "$target.$1")" "$tmp/log" || true
+  SHELL=$BASH script --quiet --flush --command "$(printf '%q ' nix build --no-link "$target.$1")" "$tmp/log" |
+    progress_bar || true
   hash=$(sed -E 's/\x1b\[[0-9;?]*[[:alpha:]]//g' "$tmp/log" | tr '\r' '\n' |
     sed -nE 's/^[[:space:]]*got:[[:space:]]*(sha256-[^[:space:]]+).*/\1/p' | head -n1)
   if [[ -z "$hash" ]]; then
+    sed -E '/^Script (started|done) on /d; s/\r+$//; s/.*\r//' "$tmp/log" >&2
     echo "error: cannot determine the hash of $target.$1" >&2
     exit 1
   fi
