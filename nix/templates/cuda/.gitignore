@@ -1,0 +1,9 @@
+build/
+.clangd
+.direnv
+*.ncu-rep
+*.nsys-rep
+/subprojects/*
+!/subprojects/packagefiles
+!/subprojects/*.wrap
+__pycache__
