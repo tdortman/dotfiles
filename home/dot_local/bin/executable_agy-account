@@ -1514,16 +1514,10 @@ def survey() -> tuple[dict, dict]:
 
 def resets_at(until: float) -> tuple[str, str]:
     """When a limit resets, as omp's usage panel says it: the short text and the long one."""
-    then, now = time.localtime(until), time.time()
-    if time.strftime("%x", then) == time.strftime("%x", time.localtime(now)):
-        short = time.strftime("%H:%M", then)
-    elif until - now < 6 * 86400:
-        short = time.strftime("%a %H:%M", then)
-    else:
-        short = f"{then.tm_mday} {time.strftime('%b', then)}"
+    then, left = time.localtime(until), ahead(until)
     return (
-        f"resets {short}",
-        f"Resets {time.strftime('%a %d %b %Y, %H:%M', then)} (in {ahead(until)})",
+        f"resets in {left}",
+        f"Resets {time.strftime('%a %d %b %Y, %H:%M', then)} (in {left})",
     )
 
 

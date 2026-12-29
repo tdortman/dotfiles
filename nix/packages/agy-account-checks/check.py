@@ -1107,13 +1107,14 @@ def opens_a_usage_dialog_in_tern():
     five_hour = first["limits"][0]
     assert (five_hour["label"], five_hour["left"]) == ("Gemini 5 Hour", 50), first
     assert (
-        five_hour["resets"].startswith("resets ") and "(in 3h1m)" in five_hour["title"]
+        five_hour["resets"] == "resets in 3h1m" and "(in 3h1m)" in five_hour["title"]
     ), first
-    tightest, ready = report["stats"][:2]
-    assert (tightest["value"], ready["value"], ready["unit"]) == (
+    tightest, ready, next_reset = report["stats"][:3]
+    assert (tightest["value"], ready["value"], ready["unit"], next_reset["value"]) == (
         "42%",
         "2",
         " of 2",
+        "in 3h1m",
     ), report
     # The dialog's Refresh asks for the same report again.
     again = json.loads(home.cli("dialog", "--current", A).stdout)
