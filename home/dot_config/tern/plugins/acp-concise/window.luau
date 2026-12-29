@@ -132,11 +132,13 @@ tern.css("details", [[
 tern.css("spotlight", [[
 .sf-main:not([data-app="omp"]) {
   :is(.sf-work-row, .sf-work-head) > .sf-work-spot {
+    display: var(--spot-display, none) !important;
     position: relative;
     font-weight: 500;
     color: #e95378;
 
     > .sf-work-spot-icon {
+      display: var(--spot-display, none) !important;
       font-weight: 400;
 
       &::before {
@@ -224,37 +226,34 @@ local function words(saved: number): string
 	-- omp's star, and its shooting star.
 	local icon = if saved > 10000 then "\\f1742" else "\\f005"
 	local tokens = if saved >= 1000 then string.gsub(string.format("%.1fk", saved / 1000), "%.0k", "k") else tostring(saved)
-	return `--spot-star: "{icon}"; --spot-saved: "{tokens}"; --spot-text: "{icon}  {tokens}";`
+	return `--spot-display: flex; --spot-star: "{icon}"; --spot-saved: "{tokens}"; --spot-text: "{icon}  {tokens}";`
 end
 
-local function shows(place: string): string
-	return `{place} > .sf-work-spot, {place} > .sf-work-spot > .sf-work-spot-icon \{ display: flex !important; }\n`
-end
-
--- A folded call follows its line, among what else the chat has.
+-- Tern places a step's line immediately before its first block.
 local function star_call(id: string, saved: number, note: string): string
 	local call = `[data-id$="{id}"]`
-	local line = `.sf-work-line:not(.sf-work-more):has(~ {call}):not(:has(~ :is(.sf-work-line, .sf-work-head) ~ {call})) > .sf-work-row`
+	local line = `.sf-work-line:not(.sf-work-more):has(+ {call})`
 	local chart = string.match(note, "<svg.-</svg>") or ""
 	local width = (tonumber(string.match(chart, 'width="(%d+)"')) or 0) + 24
 	chart = string.gsub(string.gsub(chart, "var%(%-%-(%w+)%)", inks), '"', "'")
 	chart = string.gsub(string.gsub(chart, "<", "%%3C"), ">", "%%3E")
 	local says = string.gsub(string.match(note, "```\n\n(.*)$") or "", '["\\\n]', " ")
-	return `{line}, .sf-tool{call} \{ {words(saved)} --spot-says: "{says}"; --spot-width: {width}px; --spot-chart: url("data:image/svg+xml,{chart}"); }\n{shows(line)}`
+	return `{line}, .sf-tool{call} \{ {words(saved)} --spot-says: "{says}"; --spot-width: {width}px; --spot-chart: url("data:image/svg+xml,{chart}"); }\n`
 end
 
 local function star_run(id: string, saved: number): string
 	-- A run of a subagent that starts with a thought has the subagent's id before that of the thought, which others share.
 	local subagent, thought = string.match(id, "^(%S+) (%S+)$")
 	local block = `[data-id$="{thought or id}"]`
-	-- The hidden block before the header of a run, or in a subagent the first block after it.
+	-- The hidden block before the header of a run, or in a subagent the first block after up to three decorations
+	-- (.sf-work-shots, .sf-work-more, .sf-work-line).
 	local head = if string.sub(id, -11) == "/compaction"
 		then `{block} + .sf-work-head`
-		else `.sf-work-head:has(~ {block}):not(:has(~ .sf-work-head ~ {block}))`
+		else `.sf-work-head:has(+ {block}, + .sf-deco + {block}, + .sf-deco + .sf-deco + {block}, + .sf-deco + .sf-deco + .sf-deco + {block})`
 	if subagent then
 		head = `.tv:has(.sf-tray-card.viewed[data-id$="{subagent}"]) {head}`
 	end
-	return `{head} \{ {words(saved)} }\n{shows(head)}`
+	return `{head} \{ {words(saved)} }\n`
 end
 
 -- What the row of a failed call ends in.
@@ -265,8 +264,7 @@ local function name_failure(id: string, line: string): string
 end
 
 local seen = "" -- the names of the files that were read
-local starred = {} -- the calls that have their star, and what it says
-local sheets = 0
+local chats: { [string]: { starred: { [string]: number }, slot_of: { [string]: number }, slots: { { [string]: string } } } } = {}
 
 -- Whether more is to be done at once.
 local function show_stars(): boolean
@@ -276,23 +274,55 @@ local function show_stars(): boolean
 	if now == seen then
 		return false
 	end
-	local calls, runs, failures = {}, {}, {}
+	local alive: { [string]: boolean } = {}
+	local dirty: { [string]: { [number]: boolean } } = {}
+	local added = 0
+	local runs, failures = {}, {}
 	for _, name in names do
 		if string.sub(name, -5) == ".json" then
 			local read, text = pcall(tern.fs.read, stars .. "/" .. name)
 			if not read then
 				return true -- replaced since
 			end
+			local pid = string.match(name, "^([^-]+)-") or name
+			alive[pid] = true
+			local chat = chats[pid]
+			if not chat then
+				chat = { starred = {}, slot_of = {}, slots = {} }
+				chats[pid] = chat
+			end
 			local told = tern.json.decode(text)
 			for id, call in told.calls do
-				if starred[id] ~= call[1] then
+				if chat.starred[id] ~= call[1] then
 					-- A chat that is opened again has hundreds, more than Tern gives a plugin time for in one go.
-					if #calls == 20 then
+					if added == 20 then
 						break
 					end
 					local kept, note = pcall(tern.fs.read, call[2])
-					starred[id] = call[1]
-					table.insert(calls, star_call(id, call[1], if kept then tern.json.decode(note).description else ""))
+					chat.starred[id] = call[1]
+					local slot = chat.slot_of[id]
+					if not slot then
+						local last = #chat.slots
+						local count = 0
+						if last > 0 then
+							for _ in chat.slots[last] do
+								count += 1
+							end
+						end
+						if last == 0 or count >= 20 then
+							slot = last + 1
+							chat.slots[slot] = {}
+						else
+							slot = last
+						end
+						chat.slot_of[id] = slot
+					end
+					chat.slots[slot][id] = star_call(id, call[1], if kept then tern.json.decode(note).description else "")
+					if not dirty[pid] then
+						dirty[pid] = {}
+					end
+					dirty[pid][slot] = true
+					added += 1
 				end
 			end
 			for id, saved in told.runs do
@@ -304,11 +334,25 @@ local function show_stars(): boolean
 			end
 		end
 	end
-	if #calls > 0 then
-		sheets += 1
-		tern.css("stars-" .. sheets, table.concat(calls))
+	for pid, chat in chats do
+		if not alive[pid] then
+			for slot = 1, #chat.slots do
+				tern.css(`stars-{pid}-{slot}`, "")
+			end
+			chats[pid] = nil
+		end
 	end
-	if #calls == 20 then
+	for pid, slots in dirty do
+		local chat = chats[pid]
+		for slot in slots do
+			local rules = {}
+			for _, rule in chat.slots[slot] do
+				table.insert(rules, rule)
+			end
+			tern.css(`stars-{pid}-{slot}`, table.concat(rules))
+		end
+	end
+	if added == 20 then
 		return true
 	end
 	tern.css("runs", table.concat(runs))

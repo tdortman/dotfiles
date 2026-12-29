@@ -1275,7 +1275,11 @@ os.close(sink)
 
 forget()
 threading.Thread(target=watch, daemon=True).start()
-with open(source, "rb") as sent:
-    for line in sent:
-        with lock:
-            sys.stdout.buffer.write(normalize(line))
+try:
+    with open(source, "rb") as sent:
+        for line in sent:
+            with lock:
+                sys.stdout.buffer.write(normalize(line))
+finally:
+    for path in stars.glob(f"{os.getpid()}-*.json"):
+        path.unlink(missing_ok=True)

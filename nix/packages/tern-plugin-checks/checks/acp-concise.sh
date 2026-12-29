@@ -72,3 +72,13 @@ within() { [[ $(shown "$calls") == 7 ]] && rows "$task .sf-agent-kids > .sf-tool
 wait_for "an opened subagent does not show its own call as a row, with the chat around it" "$calls" within
 ctl click "$task > .sf-tool-head" >/dev/null
 wait_for "the closed subagent is not a one-line row again" "$calls" rows "$calls" 7
+
+# A chat whose stars file leaves the cache has its stars sheet emptied.
+echo '{"calls": {"stale": [1500, ""]}, "runs": {}, "failures": {}}' >"$HOME/.cache/agy-stars/2-1.json"
+sheet_rules() {
+  [[ $(ctl css | jq --arg name "plugin:local:acp-concise:stars-2-1" \
+    'first(.sheets[] | select(.name == $name) | .rules) // -1') == "$1" ]]
+}
+wait_for "a chat's stars sheet did not load" "$calls" sheet_rules 1
+rm "$HOME/.cache/agy-stars/2-1.json"
+wait_for "a closed chat's stars sheet was not cleared" "$calls" sheet_rules 0
