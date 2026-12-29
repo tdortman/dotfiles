@@ -9,6 +9,7 @@ as a model does, by the start of its id, in two chunks that cut the id in half.
 
 The session also has two subagents from before, as one that agy resumes does: the Watcher
 still runs and the Old one was killed. The turn names the Watcher before it calls anything.
+Loading the session replays its prompt well before the reply that lists the models.
 """
 
 import json
@@ -340,8 +341,15 @@ for line in sys.stdin:
     if "id" not in request or method is None:
         continue
     if method == "initialize":
-        result = {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}
-    elif method == "session/new":
+        result = {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True},
+            "authMethods": [],
+        }
+    elif method in ("session/new", "session/load"):
+        if method == "session/load":
+            said("user_message_chunk", "go")
+            time.sleep(2)  # agy replays a long chat before it lists its models
         models = [{"modelId": model, "name": name} for model, name in MODELS.items()]
         result = {
             "sessionId": SESSION,

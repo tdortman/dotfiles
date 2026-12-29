@@ -827,6 +827,11 @@ def normalize(line):
     for model in listed if isinstance(listed, list) else []:
         if isinstance(model, dict):
             models[model.get("modelId")] = model.get("name")
+    if listed:
+        # A resumed chat names its subagents before agy lists its models.
+        for child in children:
+            if child["model"]:
+                name_model(child)
     if isinstance(message.get("result"), dict) and message["result"].get("sessionId"):
         settle(message["result"]["sessionId"])  # an opened chat has told all its turns
         emptied.clear()
@@ -1103,6 +1108,18 @@ def abandon(child):
     child["calls"].clear()
 
 
+def name_model(child):
+    child["input"]["model"] = models.get(child["model"], child["model"])
+    emit(
+        child["parent"],
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": child["id"],
+            "rawInput": child["input"],
+        },
+    )
+
+
 def replay(child, line):
     try:
         row = json.loads(line)
@@ -1118,15 +1135,7 @@ def replay(child, line):
     if isinstance(row.get("model"), str) and row["model"] != child["model"]:
         # Tern draws a subagent as a task call under the id of its session, and reads its model there.
         child["model"] = row["model"]
-        child["input"]["model"] = models.get(row["model"], row["model"])
-        emit(
-            child["parent"],
-            {
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": session_id,
-                "rawInput": child["input"],
-            },
-        )
+        name_model(child)
     if row.get("type") == "PLANNER_RESPONSE":
         spend(child["work"], row)
         abandon(child)

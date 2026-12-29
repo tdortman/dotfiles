@@ -14,7 +14,10 @@ source "$(dirname "$0")/../lib.sh"
 # writes its conversations to.
 jq --null-input --arg shim "$3" --arg python "$(command -v python3)" \
   --arg agent "$here/fake-agy.py" --arg home "$work/home" \
-  '{agents: {custom: [{id: "agy-shim", name: "Agy", command: $python, args: ["-u", $shim, $python, $agent], env: {HOME: $home}}]}}' \
+  '{agents: {custom: [
+    {id: "agy-shim", name: "Agy", command: $python, args: ["-u", $shim, $python, $agent], env: {HOME: $home}},
+    {id: "agy-resumed", name: "Agy", command: $python, args: ["-u", $shim, $python, $agent], env: {HOME: "\($home)-resumed"}}
+  ]}}' \
   >"$TERN_CONFIG_DIR/settings.json"
 
 # said TEXT: Tern draws TEXT as the whole text of something.
@@ -197,3 +200,13 @@ opened=$(HOME=$work/home python3 -u "$3" python3 "$work/trimmed.py" </dev/null |
   jq --raw-output '.params.update | select(.sessionUpdate == "tool_call") | "\(.title): \(.rawInput.CommandLine)"')
 [[ $opened == $'make one: make one\nmake two: make two\nRun run_command: null' ]] ||
   fail "the emptied calls of a trimmed chat show as: $opened"
+
+# A resumed chat reports its subagents before agy lists the names of its models.
+ctl tab new >/dev/null
+ctl run "\"$tern acp --resume agy-resumed:00000000-0000-4000-8000-000000000001\"" >/dev/null
+# named TEXT: the card of a subagent above the composer in front says so.
+named() { ctl tree '.sf-tray' | jq --exit-status --arg text "$1" 'any(.nodes[]; .text | contains($text))' >/dev/null; }
+wait_for "a resumed chat does not name the model of its subagent" ".sf-tray" named "Gemini Carbon (Low)"
+if named "gemini-4-carbon"; then
+  fail "a resumed chat shows the id of a model instead of its name"
+fi
