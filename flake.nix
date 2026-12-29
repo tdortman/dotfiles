@@ -111,7 +111,6 @@
 
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-flox.url = "github:flox/nixpkgs/unstable";
-    nixpkgs-libreoffice.url = "github:NixOS/nixpkgs/cdaea047fcab9e534ffff5011e32872ec500665d";
     nixpkgs-master.url = "github:NixOS/nixpkgs/master";
 
     omp = {

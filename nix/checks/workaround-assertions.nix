@@ -25,11 +25,8 @@ assert lib.assertMsg (failedHostAssertions == [ ]) (
 lib.foldr builtins.seq emptyFile [
   pkgs.btop.name
   pkgs.custom.rea.drvPath
-  pkgs.libreoffice-qt.name
   pkgs.omp.installPhase
   pkgs.python314.doc.name
-  pkgs.python3Packages.hid-parser.name
   pkgs.sccache.name
-  pkgs.uefi-firmware-parser.name
   pkgs.vencord.postPatch
 ]
