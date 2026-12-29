@@ -10,6 +10,8 @@ start
 load_plugins
 ctl ready >/dev/null
 ctl layout tiles >/dev/null
+# Tern never marks a named tab `headed`, and the first tab has the name of its session.
+ctl tab new >/dev/null
 # In the Nix sandbox Tern never answers a split made while panes show their headers, so the
 # headers come on after it.
 ctl split right >/dev/null
