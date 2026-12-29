@@ -439,6 +439,7 @@
       { "path": "~/.cache/uv/archive-v0/*/bin/pdf2txt.py", "access": "execute", "comment": "global" },
       { "path": "~/.cache/uv/archive-v0/*/bin/ruff", "access": "execute", "comment": "global" },
       { "path": "~/.cache/uv/archive-v0/*/bin/ty", "access": "execute", "comment": "global" },
+      { "path": "~/.cache/uv/builds-v0/.tmp*/bin/pytest", "access": "execute", "comment": "global" },
       { "path": "~/.cache/x86_64/oh-my-posh", "access": "read_write", "comment": "global" },
       { "path": "~/.cache/zsh-snap", "access": "read_write", "comment": "global" },
       { "path": "~/.cargo/.global-cache", "access": "read_write", "comment": "global" },
