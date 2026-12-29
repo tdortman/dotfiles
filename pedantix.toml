@@ -1,6 +1,5 @@
 [attrs]
-first = ["description", "outputs", "inputs", "snowfall", "src"]
-last = ["outputs-builder"]
+first = ["description", "outputs", "inputs"]
 
 [[overrides]]
 path = "**.permittedInsecurePackages"

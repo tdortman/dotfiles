@@ -339,6 +339,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   passthru = {
     inherit patcher sunbird;
+    updateScript = [ ./update.sh ];
   };
 
   meta = {

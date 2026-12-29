@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-dir=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(git rev-parse --show-toplevel)
+dir="$repo_root/nix/packages/tern"
 
 # --signer is Stencil Labs' release key, KEYS in app/tern/src/signed.rs of
 # stencil-hq/tern.
-"$dir/../update-github-release.sh" \
+"$repo_root/nix/lib/update-github-release.sh" \
   --signer 180505705a13dba0720635eca51042e9c266734d6a060a3b36732fb2d5e97ad2 \
   tern stencil-hq/tern 'hash=sums:Tern-{version}-linux-x86_64.tar.gz'
 

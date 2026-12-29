@@ -56,6 +56,8 @@ appimageTools.wrapType2 {
     wrapProgram $out/bin/${pname} ${lib.escapeShellArgs wrapperArgs}
   '';
 
+  passthru.updateScript = [ ./update.sh ];
+
   meta = with lib; {
     description = "A free and open source instant messaging and VoIP platform built for friends, groups, and communities.";
     homepage = "https://fluxer.app";

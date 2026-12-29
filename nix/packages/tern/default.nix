@@ -116,7 +116,10 @@ stdenv.mkDerivation (finalAttrs: {
     webkitgtk_4_1
   ];
 
-  passthru = { inherit ghidra pyghidra; };
+  passthru = {
+    inherit ghidra pyghidra;
+    updateScript = [ ./update.sh ];
+  };
 
   meta = {
     description = "GPU-accelerated terminal emulator";

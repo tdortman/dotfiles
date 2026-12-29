@@ -15,9 +15,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 status=0
-for app_file in nix/packages/artcraft/*/default.nix; do
-  [[ -f "$app_file" ]] || continue
-  app=$(basename "$(dirname "$app_file")")
+for app_file in nix/packages/artcraft/apps/*.nix; do
+  app=$(basename "$app_file" .nix)
 
   old_version=$(sed -nE 's/^  version = "([^"]+)";$/\1/p' "$app_file")
   if [[ -z "$old_version" ]]; then

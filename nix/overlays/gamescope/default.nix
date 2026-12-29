@@ -1,5 +1,3 @@
-_:
-
 final: prev: {
   gamescope = prev.gamescope.overrideAttrs (oldAttrs: {
     buildInputs = (oldAttrs.buildInputs or [ ]) ++ [ final.libgbm ];

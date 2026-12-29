@@ -1,8 +1,4 @@
-_:
-
-_:
-
-prev: {
+_: prev: {
 
   teams-for-linux = prev.teams-for-linux.overrideAttrs (oldAttrs: {
     patches = (oldAttrs.patches or [ ]) ++ [

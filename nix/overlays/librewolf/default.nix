@@ -1,5 +1,3 @@
-_:
-
 final: prev:
 let
   inherit (prev) lib;

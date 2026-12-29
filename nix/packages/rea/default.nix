@@ -132,7 +132,11 @@ let
     runCommand "rea-${version}"
       {
         nativeBuildInputs = [ makeWrapper ];
-        passthru = { inherit cli; };
+
+        passthru = {
+          inherit cli;
+          updateScript = [ ./update.sh ];
+        };
 
         meta = {
           description = "MCP server and CLI that give agents reverse-engineering tools for binaries, apps and runtime behaviour";
