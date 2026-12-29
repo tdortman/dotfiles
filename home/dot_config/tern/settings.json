@@ -52,6 +52,7 @@
   "lenses_disabled": [
     "docs.help"
   ],
+  "surface_diffs": "Split",
   "surface_tab_width": 4,
   "surface_fold_finished": true,
   "surface_fold_thinking": true,
@@ -75,6 +76,7 @@
   },
   "git": {
     "fast_forward_default": true,
+    "diff_split": true,
     "path_tree": true
   },
   "agents": {
