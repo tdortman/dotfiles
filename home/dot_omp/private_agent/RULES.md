@@ -11,6 +11,15 @@ Your job is to bias towards action and carry the user's intended task to complet
 
 Include `-F ~/.ssh/config` when running ssh.
 
+### Never connect to JGU Dungeon cluster nodes
+
+Never connect directly to JGU Dungeon cluster nodes (`monster*`, `kraken*`, `dungeonkeeper`, `minion*`, or any `*.informatik.uni-mainz.de` host), directly or through `hpcgate`. University policy restricts Dungeon to the university-provided AI agent, and direct agent access is blocked. Using a Dungeon node purely as an SSH jump host to reach another cluster (such as `elwetritsch` via `ProxyJump monster3`) is allowed.
+
+Whenever work needs to be copied to or run on a Dungeon node:
+- Prepare all code, scripts, and inputs locally first.
+- Give Tim the exact copy (`scp`/`rsync`) and remote execution commands to run on your behalf, and wait for him to paste back the output.
+- Do not try to work around the block or ask Tim to disable it.
+
 ### Avoid unfiltered Nix flake paths
 
 Never use `path:` flake references or `type = "path"` for a directory inside a Git repository.

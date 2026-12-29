@@ -33,6 +33,11 @@
       {
         package = inputs.llm-agents.packages.${system}.dsh;
 
+        launchHook = {
+          sandboxed = config.custom.agent-sandbox.commonLaunchHook;
+          unsandboxed = config.custom.agent-sandbox.commonLaunchHook;
+        };
+
         readwriteDirs = [
           "~/.dsh"
           "~/.local/share/ponytail/skills"
