@@ -65,6 +65,18 @@ in
             host = "*.informatik.uni-mainz.de";
             port = 22;
           }
+          {
+            host = "mogon*.zdv.uni-mainz.de";
+            port = 22;
+          }
+          {
+            host = "gputest*.zdv.uni-mainz.de";
+            port = 22;
+          }
+          {
+            host = "sshgate.zdv.uni-mainz.de";
+            port = 22;
+          }
         ];
 
         httpProxy = {

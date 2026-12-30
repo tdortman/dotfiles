@@ -1,0 +1,6 @@
+---
+trigger: model_decision
+description: "Apply ONLY when copying files to or running commands via SSH on JGU hosts (*.uni-mainz.de, monster*, kraken*, dungeonkeeper, minion*, mogon*, gputest*, sshgate). Never for local work."
+---
+
+{{ regexReplaceAll "(?s)\\A---\\n.*?\\n---\\n+" (include "dot_omp/private_agent/rules/no-dungeon.md") "" -}}

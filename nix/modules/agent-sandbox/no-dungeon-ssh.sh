@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Blocks AI agents (sandboxed and unsandboxed) from connecting directly to JGU
-# Dungeon cluster nodes (monster*, kraken*, dungeonkeeper*, minion*, and
-# *.informatik.uni-mainz.de) via ssh, scp, sftp, or rsync, while allowing them
-# to be used solely as SSH jump hosts (e.g. elwetritsch via ProxyJump monster3).
+# hosts (*.uni-mainz.de, Dungeon, MOGON, ZDV) via ssh, scp, sftp, or rsync,
+# while allowing them to be used solely as SSH jump hosts (e.g. elwetritsch via
+# ProxyJump monster3 -> hpcgate).
 set -euo pipefail
 shopt -s nocasematch
 
@@ -15,8 +15,8 @@ REAL_RSYNC="${NO_DUNGEON_REAL_RSYNC:-rsync}"
 SSH_CONFIG_ARGS=()
 
 block() {
-  printf 'Blocked: AI agents may not connect to JGU Dungeon cluster nodes (matched %s).\n' "$1" >&2
-  printf 'Prepare the files and exact copy/run commands locally and ask Tim to copy them over and run them on your behalf.\n' >&2
+  printf 'Blocked: AI agents may not connect to JGU hosts (matched %s).\n' "$1" >&2
+  printf 'Prepare files in the workspace (not /tmp) with exact copy/run commands for this JGU host and ask Tim to run them on your behalf.\n' >&2
   exit 1
 }
 
@@ -39,16 +39,16 @@ is_dungeon_host() {
   local host
   host=$(extract_host "$1")
   [[ -n "$host" ]] || return 1
-  [[ "$host" =~ ^(monster|kraken|dungeonkeeper|minion) || "$host" =~ \.informatik\.uni-mainz\.de$ ]]
+  [[ "$host" =~ ^(monster|kraken|dungeonkeeper|minion|mogon|gputest|hpcgate|sshgate) || "$host" =~ (\.|^)uni-mainz\.de$ ]]
 }
 
 check_cmd_text() {
   local text="$1"
-  if [[ "$text" =~ (^|[^[:alnum:]_.-])([[:alnum:].-]+\.informatik\.uni-mainz\.de)([^[:alnum:]_.-]|$) ]]; then
+  if [[ "$text" =~ (^|[^[:alnum:]_.-])([[:alnum:].-]+\.uni-mainz\.de)([^[:alnum:]_.-]|$) ]]; then
     block "${BASH_REMATCH[2]}"
   fi
   if [[ "$text" =~ (^|[^[:alnum:]_.-])(ssh|scp|sftp|rsync|sshfs|nc|ncat|socat)([^[:alnum:]_.-]|$) ]] \
-    && [[ "$text" =~ (^|[@[:space:]\'\"=,:])((monster|kraken|dungeonkeeper|minion)[0-9]*)($|[:/[:space:]\'\",;]) ]]; then
+    && [[ "$text" =~ (^|[@[:space:]\'\"=,:])((monster|kraken|dungeonkeeper|minion|gputest)[0-9]*|mogon([0-9-][[:alnum:]-]*)?|hpcgate|sshgate)($|[:/[:space:]\'\",;]) ]]; then
     block "${BASH_REMATCH[2]}"
   fi
 }

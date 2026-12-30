@@ -1,9 +1,10 @@
-# Block AI agents from connecting directly to JGU Dungeon nodes while allowing
-# jump-only `-W <non-dungeon>:port` forwards (e.g. `elwetritsch` via `monster3`).
-Match host monster*,kraken*,dungeonkeeper*,minion*,*.informatik.uni-mainz.de exec "test -n \"${AGENT_NO_DUNGEON:-}${ANTIGRAVITY_AGENT:-}${CLAUDECODE:-}${CODEX_THREAD_ID:-}${CODEX_CI:-}${OPENCODE:-}${OMP_SESSION_ID:-}${AGENT_SANDBOX_POLICY_SOCKET:-}\" && ! { tr '\\0' '\\n' </proc/$PPID/cmdline 2>/dev/null | awk 'BEGIN{oa=\"^[BbcDEeFIiJLlmOoPpQRSWw]$\"} NR==1{next} dd{pos++;next} $0==\"--\"{dd=1;next} !pos && $0~/^-[^-]/{r=substr($0,2);while(r!=\"\"){c=substr(r,1,1);r=substr(r,2);if(c~oa){if(r!=\"\"){v=r;r=\"\"}else{getline v};if(c==\"W\"){h=tolower(v);sub(/^\\[/,\"\",h);sub(/\\].*$/,\"\",h);sub(/:[^:]*$/,\"\",h);if(h~/^(monster|kraken|dungeonkeeper|minion)/||h~/\\.informatik\\.uni-mainz\\.de$/)bad=1;else w=1}}}next} {pos++} END{exit(w && !bad && pos==1 ? 0 : 1)}'; }"
+# Block AI agents from connecting directly to JGU hosts (*.uni-mainz.de,
+# Dungeon, MOGON, ZDV) while allowing jump-only `-W <non-jgu>:port` forwards
+# and `hpcgate` as the hop for `elwetritsch` via `monster3`.
+Match host !hpcgate,!hpcgate.zdv.uni-mainz.de,monster*,kraken*,dungeonkeeper*,minion*,mogon*,gputest*,sshgate,*.uni-mainz.de exec "test -n \"${AGENT_NO_DUNGEON:-}${ANTIGRAVITY_AGENT:-}${CLAUDECODE:-}${CODEX_THREAD_ID:-}${CODEX_CI:-}${OPENCODE:-}${OMP_SESSION_ID:-}${AGENT_SANDBOX_POLICY_SOCKET:-}\" && ! { tr '\\0' '\\n' </proc/$PPID/cmdline 2>/dev/null | awk 'BEGIN{oa=\"^[BbcDEeFIiJLlmOoPpQRSWw]$\"} NR==1{next} dd{pos++;next} $0==\"--\"{dd=1;next} !pos && $0~/^-[^-]/{r=substr($0,2);while(r!=\"\"){c=substr(r,1,1);r=substr(r,2);if(c~oa){if(r!=\"\"){v=r;r=\"\"}else{getline v};if(c==\"W\"){h=tolower(v);sub(/^\\[/,\"\",h);sub(/\\].*$/,\"\",h);sub(/:[^:]*$/,\"\",h);if(h~/^(monster|kraken|dungeonkeeper|minion|mogon|gputest|hpcgate|sshgate)/||h~/(\\.|^)uni-mainz\\.de$/)bad=1;else w=1}}}next} {pos++} END{exit(w && !bad && pos==1 ? 0 : 1)}'; }"
     ProxyJump none
-    ProxyCommand sh -c 'echo "Blocked: AI agents may not connect to $1 (JGU Dungeon cluster). Prepare the files and exact copy/run commands locally and ask Tim to copy them over and run them on your behalf." >&2; exit 1' _ %n
-    HostName dungeon-blocked-for-agents.invalid
+    ProxyCommand sh -c 'echo "Blocked: AI agents may not connect to $1 (JGU host). Prepare files in the workspace (not /tmp) with exact copy/run commands for this JGU host and ask Tim to run them on your behalf." >&2; exit 1' _ %n
+    HostName jgu-host-blocked-for-agents.invalid
     IdentityAgent none
     PubkeyAuthentication no
     PasswordAuthentication no
