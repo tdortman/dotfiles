@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Expose per-arch ~/.local/bin before returning so non-interactive ssh/rsync finds tools there.
+export PATH="$HOME/.local/bin/$HOSTTYPE:$HOME/.local/bin:$PATH"
+
 # If not running interactively, don't do anything
 case $- in
 *i*) ;;
@@ -197,7 +200,6 @@ export VOLTA_FEATURE_PNPM=1
 export MODULAR_HOME="$HOME/.modular"
 export PATH="$MODULAR_HOME/pkg/packages.modular.com_mojo/bin:$PATH"
 alias e=explorer.exe
-export PATH="$HOME/.local/bin/$HOSTTYPE:$HOME/.local/bin:$PATH"
 
 # >>> conda initialize >>>
 # !! Contents within this block are managed by 'conda init' !!
