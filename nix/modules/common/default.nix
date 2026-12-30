@@ -277,21 +277,8 @@
 
       # Slots of the kmscon palette above.
       settings.colors = {
-        header = {
-          generation-background = 4; # blue
-          kernel-background = 6; # cyan
-          total-time = 8; # dark grey
-        };
-
-        password.frame = 1; # pink, the theme's primary
-        phases.current = 7; # text
-
-        timeline = {
-          phase = 2; # green
-          queued-bar = 8; # dark grey
-        };
-
-        tree.current-root-target = 3; # peach
+        generation-background = 4; # blue
+        kernel-background = 6; # cyan
       };
     };
 
