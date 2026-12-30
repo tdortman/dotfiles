@@ -1,11 +1,15 @@
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
-@@ -4027,6 +4027,20 @@
+@@ -4466,6 +4466,24 @@
  
  ReshadeEffectPipeline *g_pLastReshadeEffect = nullptr;
  
 +bool vulkan_acquire_output_image()
 +{
++	// Deferred allocation: vulkan_composite() makes the pool on first use.
++	if ( g_output.outputImages.empty() )
++		return true;
++
 +	for ( uint32_t i = 0; i < g_output.outputImages.size(); i++ )
 +	{
 +		uint32_t uIndex = ( g_output.nOutImage + i ) % g_output.outputImages.size();
@@ -23,17 +27,19 @@
  	EOTF outputTF = frameInfo->outputEncodingEOTF;
 --- a/src/rendervulkan.hpp
 +++ b/src/rendervulkan.hpp
-@@ -451,6 +451,7 @@
+@@ -476,8 +476,9 @@
  gamescope::OwningRc<CVulkanTexture> vulkan_create_texture_from_wlr_buffer( struct wlr_buffer *buf, gamescope::OwningRc<gamescope::IBackendFb> pBackendFb );
  
  std::optional<uint64_t> vulkan_composite( struct FrameInfo_t *frameInfo, gamescope::Rc<CVulkanTexture> pScreenshotTexture, bool partial, gamescope::Rc<CVulkanTexture> pOutputOverride = nullptr, bool increment = true, std::unique_ptr<CVulkanCmdBuffer> pInCommandBuffer = nullptr );
 +bool vulkan_acquire_output_image();
  void vulkan_wait( uint64_t ulSeqNo, bool bReset );
- gamescope::Rc<CVulkanTexture> vulkan_get_last_output_image( bool partial, bool defer );
+ gamescope::Rc<CVulkanTexture> vulkan_get_last_output_image( bool partial, bool defer, bool b8bpc = false );
+ bool vulkan_ensure_8bpc_output_images();
  gamescope::Rc<CVulkanTexture> vulkan_acquire_screenshot_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace = k_EStreamColorspace_Unknown);
+ gamescope::Rc<CVulkanTexture> vulkan_acquire_capture_texture(uint32_t width, uint32_t height, bool exportable, uint32_t drmFormat, EStreamColorspace colorspace = k_EStreamColorspace_Unknown);
 --- a/src/Backends/WaylandBackend.cpp
 +++ b/src/Backends/WaylandBackend.cpp
-@@ -1123,6 +1123,14 @@
+@@ -1157,6 +1157,14 @@
              }
              else
              {
