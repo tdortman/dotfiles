@@ -79,6 +79,9 @@
     "diff_split": true,
     "path_tree": true
   },
+  "hibernate": {
+    "enabled": false
+  },
   "agents": {
     "auto_acp": true,
     "keep_tui": [
