@@ -12,7 +12,9 @@ let
     name = "game-display-session";
 
     runtimeInputs = [
+      config.systemd.package
       pkgs.coreutils
+      pkgs.util-linux
     ]
     ++ lib.optional displayLayoutCfg.enable config.system.build.displayLayout
     ++ lib.optional config.custom.hdr.enable config.custom.hdr.package;
