@@ -33,6 +33,13 @@ in
       description = "custom.display-layout layout that the gamescope launchers switch to while the game runs. Null leaves the layout alone.";
     };
 
+    gamescopeRefreshRate = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      example = 240;
+      default = null;
+      description = "Refresh rate in Hz passed to gamescope (-r). Null leaves gamescope at its default.";
+    };
+
     gamescopeResolution = {
       height = lib.mkOption {
         type = lib.types.ints.positive;
@@ -119,8 +126,12 @@ in
                     lib.boolToString (hdr && config.custom.hdr.enable)
                   } \
                     gamescope --backend wayland --force-composition --force-windows-fullscreen \
-                    -w ${width} -h ${height} -W ${width} -H ${height} -f --prefer-vk-device 10de:2c05 \
-                    ${lib.optionalString hdr "--hdr-enabled"} ${flags} -- env -u WAYLAND_DEBUG \
+                    -w ${width} -h ${height} -W ${width} -H ${height} \
+                    ${
+                      lib.optionalString (cfg.gamescopeRefreshRate != null) "-r ${toString cfg.gamescopeRefreshRate}"
+                    } \
+                    -f --prefer-vk-device 10de:2c05 \
+                    ${lib.optionalString hdr "--hdr-enabled --sdr-gamut-wideness 0"} ${flags} -- env -u WAYLAND_DEBUG \
                     ENABLE_GAMESCOPE_WSI=1 PROTON_ENABLE_HDR=1 "$@"
                 '';
               }
