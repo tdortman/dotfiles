@@ -64,7 +64,7 @@ def usage():
         "Managed outputs ("
         + (", ".join(MANAGED) if MANAGED else "none")
         + ") absent from the selected layout are disabled when present; unknown external connectors are left alone.",
-        "Existing mode, refresh rate, and HDR settings are preserved; scale is preserved unless the layout sets it.",
+        "Existing HDR settings are preserved; mode and scale are preserved unless the layout sets them.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -94,22 +94,56 @@ def by_name(snapshot):
     return {output.get("name"): output for output in snapshot["outputs"]}
 
 
-def logical_size(entry, scale=None):
+class ModeNotFound(PrepareError):
+    def __init__(self, output, mode):
+        super().__init__(output + ":" + mode)
+        self.output = output
+        self.mode = mode
+
+
+def resolve_mode(entry, mode_spec):
+    if mode_spec is None:
+        return (None, None)
+    res_part, hz_part = mode_spec.split("@", 1)
+    want_w_s, want_h_s = res_part.split("x", 1)
+    want_w, want_h, want_hz = int(want_w_s), int(want_h_s), float(hz_part)
+    best = None
+    best_diff = None
+    for mode in entry.get("modes") or []:
+        size = mode.get("size") or {}
+        if size.get("width") != want_w or size.get("height") != want_h:
+            continue
+        hz = mode.get("refreshRate")
+        if isinstance(hz, bool) or not isinstance(hz, (int, float)):
+            continue
+        diff = abs(float(hz) - want_hz)
+        if diff <= 1.0 and (best_diff is None or diff < best_diff):
+            best = str(mode.get("id"))
+            best_diff = diff
+    if best is None:
+        raise ModeNotFound(str(entry.get("name")), mode_spec)
+    return (best, (want_w, want_h))
+
+
+def logical_size(entry, scale=None, mode_dims=None):
     if scale is None:
         scale = entry.get("scale")
     if isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale <= 0:
         raise DimensionsError("invalid scale for " + str(entry.get("name")))
-    size = entry.get("size") or {}
-    width = size.get("width", 0) or 0
-    height = size.get("height", 0) or 0
-    if width <= 0 or height <= 0:
-        current = str(entry.get("currentModeId"))
-        for mode in entry.get("modes") or []:
-            if str(mode.get("id")) == current:
-                mode_size = mode.get("size") or {}
-                width = mode_size.get("width", 0) or 0
-                height = mode_size.get("height", 0) or 0
-                break
+    if mode_dims is not None:
+        width, height = mode_dims
+    else:
+        size = entry.get("size") or {}
+        width = size.get("width", 0) or 0
+        height = size.get("height", 0) or 0
+        if width <= 0 or height <= 0:
+            current = str(entry.get("currentModeId"))
+            for mode in entry.get("modes") or []:
+                if str(mode.get("id")) == current:
+                    mode_size = mode.get("size") or {}
+                    width = mode_size.get("width", 0) or 0
+                    height = mode_size.get("height", 0) or 0
+                    break
     if width <= 0 or height <= 0:
         raise DimensionsError("missing dimensions for " + str(entry.get("name")))
     return (math.ceil(width / scale), math.ceil(height / scale))
@@ -121,10 +155,13 @@ def prepare(layout, live):
         entry = live.get(output["output"])
         if entry is None or entry.get("connected") is not True:
             raise RequiredDisconnected(output["output"])
-        connected.append((output, logical_size(entry, output.get("scale"))))
-    max_height = max(height for (_, (_, height)) in connected)
+        mode_id, mode_dims = resolve_mode(entry, output.get("mode"))
+        connected.append(
+            (output, mode_id, logical_size(entry, output.get("scale"), mode_dims))
+        )
+    max_height = max(height for (_, _, (_, height)) in connected)
     primaries = [
-        index for index, (output, _) in enumerate(connected) if output.get("primary")
+        index for index, (output, _, _) in enumerate(connected) if output.get("primary")
     ]
     if len(primaries) != 1:
         fail("layout '" + layout["name"] + "' must select exactly one primary output.")
@@ -134,7 +171,7 @@ def prepare(layout, live):
         priority_of[index] = rank
     selected = []
     x = 0
-    for index, (output, (width, height)) in enumerate(connected):
+    for index, (output, mode_id, (width, height)) in enumerate(connected):
         # Automatic x accumulates logical widths of all preceding
         # connected outputs; automatic y bottom-aligns against the
         # tallest connected output.
@@ -154,6 +191,7 @@ def prepare(layout, live):
                 "input": output["input"],
                 "ddcGpu": output["ddcGpu"],
                 "ddcOutput": output["ddcOutput"],
+                "modeId": mode_id,
                 "scale": output.get("scale"),
             }
         )
@@ -173,6 +211,11 @@ def state_matches(selected, live):
         if entry.get("priority") != item["priority"]:
             return False
         if (entry.get("pos") or {}) != {"x": item["x"], "y": item["y"]}:
+            return False
+        if (
+            item["modeId"] is not None
+            and str(entry.get("currentModeId")) != item["modeId"]
+        ):
             return False
         if item["scale"] is not None and entry.get("scale") != item["scale"]:
             return False
@@ -289,6 +332,16 @@ def apply_layout(layout, live):
             + layout["name"]
             + " layout. See 'kscreen-doctor -o'."
         )
+    except ModeNotFound as missing:
+        fail(
+            "mode '"
+            + missing.mode
+            + "' is not available on output '"
+            + missing.output
+            + "' for "
+            + layout["name"]
+            + " layout. See 'kscreen-doctor -o'."
+        )
     except DimensionsError as error:
         fail(
             "cannot determine scaled output dimensions for bottom alignment ("
@@ -310,6 +363,8 @@ def apply_layout(layout, live):
             + str(item["y"]),
             "output." + item["output"] + ".priority." + str(item["priority"]),
         ]
+        if item["modeId"] is not None:
+            args += ["output." + item["output"] + ".mode." + item["modeId"]]
         if item["scale"] is not None:
             args += ["output." + item["output"] + ".scale." + str(item["scale"])]
     wanted = {item["output"] for item in selected}

@@ -460,4 +460,54 @@ mk_frag "$TMP/old-globals.nix" '
 '
 expect_fail "old globals removed" "$TMP/old-globals.nix"
 
+# Mode enforcement: matches closest refresh rate within 1 Hz, detects 60 Hz drift, rejects missing/malformed mode.
+mk_frag "$TMP/mode.nix" '
+      enable = true;
+      loginLayout = "fast";
+      ddc.enable = false;
+      layouts = [
+        {
+          name = "fast";
+          outputs = [
+            { gpu = "0000:00:0a.0"; output = "DP-1"; primary = true; mode = "3840x2160@240"; }
+            { gpu = "0000:00:0a.0"; output = "DP-2"; mode = "2560x1440@240"; }
+          ];
+          disabledOutputs = [ ];
+        }
+      ];
+'
+eval_frag "$TMP/mode.nix" >"$TMP/mode.json"
+ACTIVE_CONFIG="$TMP/mode.json"
+DP1_60='{"name":"DP-1","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"1","modes":[{"id":"1","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"2","size":{"width":3840,"height":2160},"refreshRate":240.0}]}'
+DP1_240='{"name":"DP-1","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"2","modes":[{"id":"1","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"2","size":{"width":3840,"height":2160},"refreshRate":240.0}]}'
+DP2_240='{"name":"DP-2","connected":true,"enabled":true,"priority":2,"pos":{"x":3840,"y":720},"size":{"width":2560,"height":1440},"scale":1,"currentModeId":"10","modes":[{"id":"9","size":{"width":2560,"height":1440},"refreshRate":144.0},{"id":"10","size":{"width":2560,"height":1440},"refreshRate":239.96}]}'
+DP1_NO240='{"name":"DP-1","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"1","modes":[{"id":"1","size":{"width":3840,"height":2160},"refreshRate":60.0}]}'
+
+fixture "$(snap "$DP1_60,$DP2_240")" "$(snap "$DP1_60,$DP2_240")"
+run current
+check "current rejects layout drifted to 60 Hz" 1 "matches no configured layout" "!calls"
+
+fixture "$(snap "$DP1_60,$DP2_240")" "$(snap "$DP1_240,$DP2_240")"
+run fast
+check "mode enforced to 240 Hz (matching 240.0 and 239.96)" 0 "" "output.DP-1.mode.2"
+check "secondary mode enforced to 239.96 Hz" 0 "" "output.DP-2.mode.10"
+
+fixture "$(snap "$DP1_240,$DP2_240")" "$(snap "$DP1_240,$DP2_240")"
+run current
+check "current matches once modes are at 240 Hz" 0 "fast" "!calls"
+
+fixture "$(snap "$DP1_NO240,$DP2_240")" "$(snap "$DP1_NO240,$DP2_240")"
+run fast
+check "missing requested mode fails before mutation" 1 "3840x2160@240" "!calls"
+
+mk_frag "$TMP/bad-mode.nix" '
+      enable = true;
+      loginLayout = "a";
+      ddc.enable = false;
+      layouts = [
+        { name = "a"; outputs = [ { gpu = "0000:00:0a.0"; output = "DP-1"; primary = true; mode = "4k"; } ]; }
+      ];
+'
+expect_fail "malformed mode rejected at package build" "$TMP/bad-mode.nix"
+
 exit "$FAIL"

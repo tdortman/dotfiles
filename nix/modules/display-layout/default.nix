@@ -108,6 +108,13 @@ let
         description = "PCI address (domain:bus:device.function, lowercase as in sysfs, e.g. 0000:07:00.0) of the GPU driving this output. Build only checks BDF syntax; ownership is validated at runtime via sysfs.";
       };
 
+      mode = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "^[1-9][0-9]*x[1-9][0-9]*@[1-9][0-9]*(\\.[0-9]+)?$");
+        example = "3840x2160@240";
+        default = null;
+        description = "Optional display mode (WxH@Hz) enforced via kscreen-doctor, matching the closest refresh rate within 1 Hz. Null preserves the current mode.";
+      };
+
       position = lib.mkOption {
         type = lib.types.nullOr positionType;
         default = null;
@@ -154,6 +161,7 @@ let
       ddcGpu = if output.ddcControl == null then output.gpu else output.ddcControl.gpu;
       ddcOutput = if output.ddcControl == null then output.output else output.ddcControl.output;
       gpu = output.gpu;
+      mode = output.mode;
       position = output.position;
       primary = output.primary;
       scale = output.scale;
