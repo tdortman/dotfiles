@@ -1,0 +1,122 @@
+--- a/src/Backends/WaylandBackend.cpp
++++ b/src/Backends/WaylandBackend.cpp
+@@ -203,6 +203,8 @@
+     {
+         GamescopeAppTextureColorspace eColorspace;
+         std::shared_ptr<gamescope::BackendBlob> pHDRMetadata;
++        uint32_t uFallbackMinLuminance = 0;
++        uint32_t uFallbackMaxLuminance = 0;
+ 
+         bool operator ==( const WaylandPlaneColorState &other ) const = default;
+         bool operator !=( const WaylandPlaneColorState &other ) const = default;
+@@ -478,6 +480,7 @@
+ 
+         BackendConnectorHDRInfo m_HDRInfo{};
+         uint32_t m_uReferenceLuminance = 203;
++        uint32_t m_uMinTargetLuminance = 0;
+         uint32_t m_uMaxTargetLuminance = 203;
+         displaycolorimetry_t m_DisplayColorimetry = displaycolorimetry_709;
+         std::vector<uint8_t> m_FakeEdid;
+@@ -1194,6 +1197,8 @@
+                 compositeLayer.filter = GamescopeUpscaleFilter::NEAREST;
+                 compositeLayer.ctm = nullptr;
+                 compositeLayer.colorspace = pFrameInfo->outputEncodingEOTF == EOTF_PQ ? GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ : GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB;
++                if ( compositeLayer.colorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ && pFrameInfo->layers.count() >= 1 )
++                    compositeLayer.hdr_metadata_blob = pFrameInfo->layers.get( 0 ).hdr_metadata_blob;
+ 
+                 m_Planes[0].Present( &compositeLayer );
+ 
+@@ -1520,6 +1525,11 @@
+                     .eColorspace  = oState->eColorspace,
+                     .pHDRMetadata = oState->pHDRMetadata,
+                 };
++                if ( oState->eColorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ && !oState->pHDRMetadata )
++                {
++                    colorState.uFallbackMinLuminance = m_pConnector->m_uMinTargetLuminance;
++                    colorState.uFallbackMaxLuminance = m_pConnector->m_uMaxTargetLuminance;
++                }
+ 
+                 float flScale = cv_wayland_hdr10_saturation_scale;
+ 
+@@ -1567,26 +1577,56 @@
+                         {
+                             const hdr_metadata_infoframe *pInfoframe = &m_ColorState->pHDRMetadata->View<hdr_output_metadata>().hdmi_metadata_type1;
+ 
+-                            wp_image_description_creator_params_v1_set_mastering_display_primaries( pParams,
+-                                // Infoframe chromaticities are in 1/50000 units, the protocol wants 1/1000000.
+-                                pInfoframe->display_primaries[0].x * 20,
+-                                pInfoframe->display_primaries[0].y * 20,
+-                                pInfoframe->display_primaries[1].x * 20,
+-                                pInfoframe->display_primaries[1].y * 20,
+-                                pInfoframe->display_primaries[2].x * 20,
+-                                pInfoframe->display_primaries[2].y * 20,
+-                                pInfoframe->white_point.x * 20,
+-                                pInfoframe->white_point.y * 20);
++                            if ( ( pInfoframe->display_primaries[0].x || pInfoframe->display_primaries[0].y ) &&
++                                 ( pInfoframe->display_primaries[1].x || pInfoframe->display_primaries[1].y ) &&
++                                 ( pInfoframe->display_primaries[2].x || pInfoframe->display_primaries[2].y ) &&
++                                 ( pInfoframe->white_point.x || pInfoframe->white_point.y ) )
++                            {
++                                wp_image_description_creator_params_v1_set_mastering_display_primaries( pParams,
++                                    // Infoframe chromaticities are in 1/50000 units, the protocol wants 1/1000000.
++                                    pInfoframe->display_primaries[0].x * 20,
++                                    pInfoframe->display_primaries[0].y * 20,
++                                    pInfoframe->display_primaries[1].x * 20,
++                                    pInfoframe->display_primaries[1].y * 20,
++                                    pInfoframe->display_primaries[2].x * 20,
++                                    pInfoframe->display_primaries[2].y * 20,
++                                    pInfoframe->white_point.x * 20,
++                                    pInfoframe->white_point.y * 20 );
++                            }
++
++                            if ( pInfoframe->max_display_mastering_luminance > 0 &&
++                                 uint64_t( pInfoframe->min_display_mastering_luminance ) < uint64_t( pInfoframe->max_display_mastering_luminance ) * 10000ULL )
++                            {
++                                wp_image_description_creator_params_v1_set_mastering_luminance( pParams,
++                                    pInfoframe->min_display_mastering_luminance,
++                                    pInfoframe->max_display_mastering_luminance );
++                            }
++
++                            if ( pInfoframe->max_cll > 0 )
++                            {
++                                wp_image_description_creator_params_v1_set_max_cll( pParams,
++                                    pInfoframe->max_cll );
++                            }
++
++                            if ( pInfoframe->max_fall > 0 )
++                            {
++                                wp_image_description_creator_params_v1_set_max_fall( pParams,
++                                    pInfoframe->max_fall );
++                            }
++                        }
++                        else if ( m_ColorState->uFallbackMaxLuminance > 0 )
++                        {
++                            // Without client HDR metadata, match the host output peak so KWin skips 10,000-nit tonemapping.
++                            const uint32_t uMaxLum = m_ColorState->uFallbackMaxLuminance;
++                            const uint32_t uMinLum = uint64_t( m_ColorState->uFallbackMinLuminance ) < uint64_t( uMaxLum ) * 10000ULL
++                                ? m_ColorState->uFallbackMinLuminance
++                                : 0;
+ 
+                             wp_image_description_creator_params_v1_set_mastering_luminance( pParams,
+-                                pInfoframe->min_display_mastering_luminance,
+-                                pInfoframe->max_display_mastering_luminance );
+-
++                                uMinLum,
++                                uMaxLum );
+                             wp_image_description_creator_params_v1_set_max_cll( pParams,
+-                                pInfoframe->max_cll );
+-
+-                            wp_image_description_creator_params_v1_set_max_fall( pParams,
+-                                pInfoframe->max_fall );
++                                uMaxLum );
+                         }
+                         m_pCurrentImageDescription = wp_image_description_creator_params_v1_create( pParams );
+                     }
+@@ -1985,6 +2025,7 @@
+     }
+     void CWaylandPlane::Wayland_WPImageDescriptionInfo_TargetLuminance( wp_image_description_info_v1 *pImageDescInfo, uint32_t uMinLum, uint32_t uMaxLum )
+     {
++        m_pConnector->m_uMinTargetLuminance = uMinLum;
+         m_pConnector->m_uMaxTargetLuminance = uMaxLum;
+     }
+     void CWaylandPlane::Wayland_WPImageDescriptionInfo_Target_MaxCLL( wp_image_description_info_v1 *pImageDescInfo, uint32_t uMaxCLL )

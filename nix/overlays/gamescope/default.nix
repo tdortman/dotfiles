@@ -6,6 +6,7 @@ final: prev: {
       ./linux-dmabuf-v6.patch
       ./wayland-output-pool.patch
       ./gbm-scanout-output.patch
+      ./wayland-hdr-metadata.patch
     ];
   });
 }
