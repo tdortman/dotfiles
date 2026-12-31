@@ -94,6 +94,16 @@ in
         ]
         ++ (
           let
+            defaultHdrSessionArg =
+              if !config.custom.hdr.enable then
+                "false"
+              else if
+                config.custom.hdr.monitorMode != null && config.custom.hdr.monitorMode.defaultMode != null
+              then
+                config.custom.hdr.monitorMode.defaultMode
+              else
+                "true";
+            hasMonitorHdrMode = config.custom.hdr.enable && config.custom.hdr.monitorMode != null;
             height = toString cfg.gamescopeResolution.height;
             width = toString cfg.gamescopeResolution.width;
           in
@@ -103,7 +113,17 @@ in
                 flags,
                 hdr,
                 name,
+                hdrMode ? null,
               }:
+              let
+                hdrSessionArg =
+                  if !hdr || !config.custom.hdr.enable then
+                    "false"
+                  else if hdrMode != null then
+                    hdrMode
+                  else
+                    defaultHdrSessionArg;
+              in
               writeShellApplication {
                 inherit name;
 
@@ -122,9 +142,7 @@ in
                   unset PROTON_ENABLE_WAYLAND DISABLE_GAMESCOPE_WSI ENABLE_GAMESCOPE_WSI
 
                   export VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
-                  exec game-display-session ${lib.escapeShellArg (toString cfg.displayLayout)} ${
-                    lib.boolToString (hdr && config.custom.hdr.enable)
-                  } \
+                  exec game-display-session ${lib.escapeShellArg (toString cfg.displayLayout)} ${lib.escapeShellArg hdrSessionArg} \
                     gamescope --backend wayland --force-composition --force-windows-fullscreen \
                     -w ${width} -h ${height} -W ${width} -H ${height} \
                     ${
@@ -136,28 +154,56 @@ in
                 '';
               }
             )
-            [
-              {
-                flags = "";
-                hdr = false;
-                name = "gamescope-game-sdr";
-              }
-              {
-                flags = "--mangoapp";
-                hdr = true;
-                name = "gamescope-game-hdr-mango";
-              }
-              {
-                flags = "";
-                hdr = true;
-                name = "gamescope-game-hdr";
-              }
-              {
-                flags = "--mangoapp";
-                hdr = false;
-                name = "gamescope-game-sdr-mango";
-              }
-            ]
+            (
+              [
+                {
+                  flags = "";
+                  hdr = false;
+                  name = "gamescope-game-sdr";
+                }
+                {
+                  flags = "--mangoapp";
+                  hdr = true;
+                  name = "gamescope-game-hdr-mango";
+                }
+                {
+                  flags = "";
+                  hdr = true;
+                  name = "gamescope-game-hdr";
+                }
+                {
+                  flags = "--mangoapp";
+                  hdr = false;
+                  name = "gamescope-game-sdr-mango";
+                }
+              ]
+              ++ lib.optionals hasMonitorHdrMode [
+                {
+                  flags = "";
+                  hdr = true;
+                  hdrMode = "500";
+                  name = "gamescope-game-hdr500";
+                }
+                {
+                  flags = "--mangoapp";
+                  hdr = true;
+                  hdrMode = "500";
+                  name = "gamescope-game-hdr500-mango";
+                }
+                {
+                  flags = "";
+                  hdr = true;
+                  hdrMode = "1000";
+                  name = "gamescope-game-hdr1000";
+                }
+                {
+                  flags = "--mangoapp";
+                  hdr = true;
+                  hdrMode = "1000";
+                  name = "gamescope-game-hdr1000-mango";
+                }
+              ]
+            )
         );
     };
 
