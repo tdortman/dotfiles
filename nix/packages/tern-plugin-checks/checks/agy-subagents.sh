@@ -103,7 +103,8 @@ failures=$(jq --compact-output .failures "$HOME"/.cache/agy-stars/*.json)
 ctl tree .sf-work-row | jq --exit-status 'any(.nodes[]; .text | contains("Port the parser"))' >/dev/null ||
   fail "the line of the worker does not say what its plan is about"
 breakdown "Find self"
-said "spotlight: failed, results stay whole" || fail "the chat does not say that Spotlight failed"
+ctl tree | jq --exit-status 'any(.. | objects; .class? == "sf-t-warning" and .text? == "spotlight: failed, results stay whole")' >/dev/null ||
+  fail "the chat does not show a warning notice that Spotlight failed"
 
 wait_for "the Sleeper does not show the model it runs on" "main" said "Gemini Carbon (Medium)"
 wait_for "the killed Sleeper does not read as stopped" ".sf-tray-word" said "stopped"
@@ -175,6 +176,8 @@ wait_for "of the three runs of the chat, not just that of the calls has a star" 
 # The page takes the steps away once it has settled.
 ctl wait 1500 >/dev/null
 sums 3 || fail "the header of folded work loses the star of its run"
+ctl tree | jq --exit-status 'any(.. | objects; .class? == "sf-t-warning" and .text? == "spotlight: failed, results stay whole")' >/dev/null ||
+  fail "folded work hides the warning notice that Spotlight failed"
 
 # Spotlight empties the old calls of a chat it trims. Opened again, the chat still shows what they were.
 cat >"$work/trimmed.py" <<'EOF'

@@ -77,6 +77,7 @@ changes = itertools.count()
 # The plugin acp-concise stars folded calls by the files here, one for each chat, named by process and count.
 stars = pathlib.Path(home).parents[1] / ".cache/agy-stars"
 tails = {}  # session -> the update whose text ends mid-mention, held until the rest arrives
+warnings = {}  # session -> failed-hook notices held until the session leaves a work run
 
 
 def text(value):
@@ -147,10 +148,17 @@ def star(session_id, call, path):
     with open(path, encoding="utf-8") as file:
         note = json.load(file)
     if note["saved"] == "failed":
-        # Folded work hides a notice, so this is said as a reply is.
-        return say(
-            session_id, "**{}**\n\n{}\n\n".format(note["title"], note["description"])
-        )
+        notice = {
+            "sessionUpdate": "notice",
+            "severity": "warning",
+            "title": note["title"],
+            "description": note["description"],
+        }
+        # Tern hides notices emitted inside a run of tool calls; hold until the reply ends.
+        if session_id in runs:
+            warnings.setdefault(session_id, []).append(notice)
+            return b""
+        return packed(session_id, notice)
     count = note["saved"].lstrip("~")
     tokens = round(float(count.rstrip("K")) * (1000 if count.endswith("K") else 1))
     run, block = placed.get(call) or ({"head": call}, call)
@@ -777,6 +785,13 @@ def link(match):
 def flush(keep):
     for session_id in [session_id for session_id in tails if session_id != keep]:
         emit(session_id, tails.pop(session_id))
+    for session_id in [
+        session_id
+        for session_id in warnings
+        if session_id != keep and session_id not in runs
+    ]:
+        for notice in warnings.pop(session_id):
+            emit(session_id, notice)
 
 
 def normalize_reply(session_id, update):
@@ -1151,6 +1166,9 @@ def replay(child, line):
                 }
                 place(session_id, kind, update)
                 emit(session_id, update)
+                if kind == "agent_message_chunk":
+                    for notice in warnings.pop(session_id, ()):
+                        emit(session_id, notice)
         tool_calls = row.get("tool_calls")
         for index, call in enumerate(
             tool_calls if isinstance(tool_calls, list) else []
