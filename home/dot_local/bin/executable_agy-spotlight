@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A hook of `agy` that shortens long tool output the way omp does, with omp's own code. It also adds what
-language servers find wrong in the files a chat edits. `--size FOLDER` tells `agy-account` how long a chat is.
+"""A hook of `agy` that shortens long tool output the way omp does, enforces omp's TTSR rules on tool calls, and adds
+what language servers find wrong in the files a chat edits. `--size FOLDER` tells `agy-account` how long a chat is.
 
 `agy-account run` starts that code, `shaper.ts`, behind the socket named in `AGY_SPOTLIGHT`: the hook runs in agy's
 sandbox, where omp cannot start and its credentials must not be. Elsewhere the variable is unset and output stays
@@ -30,6 +30,7 @@ WHOLE = re.compile(r"/(?:skills|rules)/|/\.system_generated/|/antigravity-cli/br
 TASK_LOG = re.compile(r"/\.system_generated/tasks/[^/]+\.log$")
 # Nothing shorter is ever cut, so it is not worth asking.
 SHORT = 1500
+TTSR_TOOLS = {"run_command": "bash", "edit_file": "edit", "write_file": "write"}
 
 
 def shape(request: dict) -> dict:
@@ -203,6 +204,7 @@ def complain(call: dict, step: Path, what: str, error: Exception) -> None:
     title = {
         "shorten": "spotlight: failed, results stay whole",
         "diagnose": "errors after edits: failed, edits go unchecked",
+        "ttsr": "ttsr: failed, rules go unchecked",
     }[what]
     told = {
         "saved": "failed",
@@ -212,6 +214,74 @@ def complain(call: dict, step: Path, what: str, error: Exception) -> None:
     }
     note = notes / f"{step.name}-{call['toolCall']['id']}.json"
     note.write_text(json.dumps(told))
+
+
+def ttsr_payload(tool: dict) -> tuple[str, str | None, str] | None:
+    """The omp tool name, target path, and newly written text to match against TTSR rules."""
+    name, args = tool["name"], tool.get("args") or {}
+    mapped = TTSR_TOOLS.get(name)
+    if not mapped:
+        return None
+    if name == "run_command":
+        return mapped, None, str(args.get("CommandLine") or "")
+    if name == "write_file":
+        return mapped, args.get("Path"), str(args.get("Content") or "")
+    edits = args.get("Edits")
+    if isinstance(edits, list):
+        text = "\n".join(
+            str(edit.get("Replacement") or "")
+            for edit in edits
+            if isinstance(edit, dict)
+        )
+    else:
+        text = str(args.get("Replacement") or "")
+    return mapped, args.get("Path"), text
+
+
+def ttsr_marker(step: Path, call_id: str) -> Path:
+    """Marks a tool call with a queued non-interrupting TTSR reminder so PostToolUse fetches it."""
+    return step.parent.parent / "spotlight" / f"ttsr-pending-{call_id}"
+
+
+def ttsr_pre(call: dict, step: Path) -> dict:
+    """Checks a tool call against omp's TTSR rules before execution, denying interrupting matches."""
+    extracted = ttsr_payload(call["toolCall"])
+    if not extracted:
+        return {}
+    tool, path, text = extracted
+    reply = shape(
+        {
+            "ttsr": "pre",
+            "conversation": call["conversationId"],
+            "callId": call["toolCall"]["id"],
+            "tool": tool,
+            "path": path,
+            "text": text,
+            "cwd": call.get("cwd"),
+        }
+    )
+    if reply.get("block") and reply.get("reason"):
+        return {"decision": "deny", "reason": reply["reason"]}
+    if reply.get("pending"):
+        marker = ttsr_marker(step, call["toolCall"]["id"])
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    return {}
+
+
+def ttsr_post(call: dict, failed: bool) -> str | None:
+    """Pops any non-interrupting TTSR reminder queued during PreToolUse (or drops it if the tool failed)."""
+    if call["toolCall"]["name"] not in TTSR_TOOLS:
+        return None
+    reply = shape(
+        {
+            "ttsr": "post",
+            "conversation": call["conversationId"],
+            "callId": call["toolCall"]["id"],
+            "failed": failed,
+        }
+    )
+    return reply.get("text")
 
 
 def diagnose(call: dict) -> str | None:
@@ -232,24 +302,56 @@ def main() -> None:
         print(json.dumps(size(Path(sys.argv[2]))))
         return
     call = json.load(sys.stdin)
+    if call.get("hookEventName") == "PreToolUse":
+        out = {}
+        if os.environ.get("AGY_SPOTLIGHT"):
+            steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"
+            step = steps / str(call["stepIdx"])
+            failed = step.parent.parent / "spotlight"
+            try:
+                out = ttsr_pre(call, step)
+                (failed / "failed-ttsr").unlink(missing_ok=True)
+            except FAILURES as error:
+                complain(call, step, "ttsr", error)
+                traceback.print_exc()
+        print(json.dumps(out))
+        return
     result = whole = call.get("result") or ""
-    if os.environ.get("AGY_SPOTLIGHT") and not call.get("error"):
+    if os.environ.get("AGY_SPOTLIGHT"):
         steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"
         step = steps / str(call["stepIdx"])
-        failed = step.parent.parent / "spotlight"
-        try:
-            if (shorter := shorten(call["toolCall"], whole, step)) is not None:
-                result = shorter
-                (failed / "failed-shorten").unlink(missing_ok=True)
-        except FAILURES as error:
-            complain(call, step, "shorten", error)
-            traceback.print_exc()
-        try:
-            if wrong := diagnose(call):
-                result += f"\n\n{wrong}"
-        except FAILURES as error:
-            complain(call, step, "diagnose", error)
-            traceback.print_exc()
+        marker = ttsr_marker(step, call["toolCall"]["id"])
+        pending_ttsr = marker.exists()
+        if pending_ttsr:
+            marker.unlink(missing_ok=True)
+        if call.get("error"):
+            if pending_ttsr:
+                try:
+                    ttsr_post(call, failed=True)
+                except FAILURES:
+                    pass
+        else:
+            failed = step.parent.parent / "spotlight"
+            try:
+                if (shorter := shorten(call["toolCall"], whole, step)) is not None:
+                    result = shorter
+                    (failed / "failed-shorten").unlink(missing_ok=True)
+            except FAILURES as error:
+                complain(call, step, "shorten", error)
+                traceback.print_exc()
+            try:
+                if wrong := diagnose(call):
+                    result += f"\n\n{wrong}"
+            except FAILURES as error:
+                complain(call, step, "diagnose", error)
+                traceback.print_exc()
+            if pending_ttsr:
+                try:
+                    if reminder := ttsr_post(call, failed=False):
+                        result += f"\n\n{reminder}"
+                except FAILURES as error:
+                    complain(call, step, "ttsr", error)
+                    traceback.print_exc()
     print(json.dumps({} if result == whole else {"overwriteResult": result}))
 
 

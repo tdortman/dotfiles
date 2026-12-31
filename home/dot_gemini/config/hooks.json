@@ -1,5 +1,13 @@
 {
   "spotlight": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file",
+        "hooks": [
+          { "command": "\"$HOME/.local/bin/agy-spotlight\"", "timeout": 20 }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "run_command|read_file|edit_file|write_file|search_web|call_mcp_tool|mcp_.*|manage_task|manage_subagents",

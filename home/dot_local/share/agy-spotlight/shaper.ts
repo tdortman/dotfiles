@@ -1,13 +1,13 @@
-// Shortens long tool output of `agy`, for the hook `agy-spotlight`, and trims its long chats, for `agy-account`, with
-// omp's own code and Spotlight login.
+// Shortens long tool output of `agy`, for the hook `agy-spotlight`, enforces omp's TTSR rules on its tool calls, and
+// trims its long chats, for `agy-account`, with omp's own code and Spotlight login.
 //
 // Usage: BUN_BE_BUN=1 omp run shaper.ts SOCKET
 //
 // `agy-account run` starts one and keeps its stdin open. Each connection to the socket carries one JSON request to
-// shorten a result and gets one JSON answer. A line on stdin, which the sandboxed agent cannot reach, asks to trim a
-// chat that no `agy` has open, or to check that one could be; its answer is a line on stdout. Bun fetches the release of omp's package that the running omp was built from, so shaping
-// always matches the installed omp. The state omp keeps per session is kept per conversation here. Another request on
-// the socket asks what is wrong in a file agy edited, which diagnose.ts finds out.
+// shorten a result, check TTSR rules, or diagnose an edited file and gets one JSON answer. A line on stdin, which the
+// sandboxed agent cannot reach, asks to trim a chat that no `agy` has open, or to check that one could be; its answer
+// is a line on stdout. Bun fetches the release of omp's package that the running omp was built from, so shaping and
+// rules always match the installed omp. The state omp keeps per session is kept per conversation here.
 
 import { Database } from "bun:sqlite";
 import {
@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
@@ -53,11 +53,20 @@ const generated = (conversation: string) => join(AGY, "brain", conversation, ".s
 /** Tells from which step on a trimmed chat still holds what its log says. */
 const trimmedFile = (conversation: string) => join(generated(conversation), "spotlight/trimmed.json");
 
-async function load() {
+let cachedVersion: string | undefined;
+
+function ompVersion(): string {
+	if (cachedVersion) return cachedVersion;
 	const { BUN_BE_BUN: _, ...env } = process.env;
 	const said = Bun.spawnSync([process.execPath, "--version"], { env }).stdout.toString();
 	const version = /omp\/(\S+)/.exec(said)?.[1];
 	if (!version) throw new Error(`omp does not tell its version: ${said}`);
+	cachedVersion = version;
+	return version;
+}
+
+async function load() {
+	const version = ompVersion();
 	const part = (name: string) => import(`@oh-my-pi/pi-coding-agent@${version}/${name}`);
 	const [shape, state, context, access, scorer, options, config, compaction, ledger] = await Promise.all(
 		[
@@ -95,6 +104,46 @@ async function load() {
 
 let loading: ReturnType<typeof load> | undefined;
 
+async function loadTtsr() {
+	const version = ompVersion();
+	const part = (name: string) => import(`@oh-my-pi/pi-coding-agent@${version}/${name}`);
+	const [config, ttsrMod, ttsrSettings, capRule, capBuckets, discovery, harness, utils] = await Promise.all([
+		...[
+			"config/settings",
+			"export/ttsr",
+			"export/ttsr-settings",
+			"capability/rule",
+			"capability/rule-buckets",
+			"discovery",
+			"session/harness-tags",
+		].map(part),
+		import(`@oh-my-pi/pi-utils@${version}`),
+	]);
+	const [interruptTemplate, reminderTemplate] = await Promise.all(
+		["prompts/system/ttsr-interrupt", "prompts/system/ttsr-tool-reminder"].map((name) =>
+			Bun.file(new URL(import.meta.resolve(`@oh-my-pi/pi-coding-agent@${version}/${name}`))).text(),
+		),
+	);
+	return {
+		Settings: config.Settings,
+		TtsrManager: ttsrMod.TtsrManager,
+		cfgTtsr: ttsrSettings.cfgTtsr,
+		BUILTIN_DEFAULTS_PROVIDER_ID: capRule.BUILTIN_DEFAULTS_PROVIDER_ID,
+		ruleCapability: capRule.ruleCapability,
+		bucketRules: capBuckets.bucketRules,
+		initializeWithSettings: discovery.initializeWithSettings,
+		loadCapability: discovery.loadCapability,
+		escapeHarnessTags: harness.escapeHarnessTags,
+		prompt: utils.prompt,
+		interruptTemplate,
+		reminderTemplate,
+	};
+}
+
+let loadingTtsr: ReturnType<typeof loadTtsr> | undefined;
+
+const TTSR_TAG = /<system-(?:interrupt|reminder) reason="rule_violation" rule="([^"]+)"/g;
+
 /** A conversation of agy as omp's messages, read from the log agy appends to. */
 class Conversation {
 	messages: Message[] = [];
@@ -102,6 +151,10 @@ class Conversation {
 	from = 0;
 	/** The model that answered last. */
 	model?: string;
+	/** Number of assistant responses seen in the log, used for TTSR repeat gaps. */
+	turns = 0;
+	/** Rules already injected in the log, mapped to the turn they last fired on. */
+	ttsrInjected = new Map<string, number>();
 	#offset = 0;
 	/** The first step after the chat was last trimmed. */
 	readonly #kept: number;
@@ -116,6 +169,7 @@ class Conversation {
 
 	/** Synchronous, so that calls of one turn do not read the same lines twice. */
 	read() {
+		if (!existsSync(this.log)) return;
 		const file = openSync(this.log, "r");
 		try {
 			const added = Buffer.alloc(Math.max(0, fstatSync(file).size - this.#offset));
@@ -132,10 +186,14 @@ class Conversation {
 		const content: Block[] = entry.content ? [{ type: "text", text: entry.content }] : [];
 		this.model = entry.model || this.model;
 		if (entry.type === "CHECKPOINT" || entry.step_index < this.#kept) this.from = this.messages.length;
+		if (typeof entry.content === "string" && entry.content.includes('reason="rule_violation"')) {
+			for (const match of entry.content.matchAll(TTSR_TAG)) this.ttsrInjected.set(match[1], this.turns);
+		}
 		if (entry.type === "USER_INPUT") {
 			const asked = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(entry.content ?? "")?.[1];
 			this.messages.push({ role: "user", content: asked ? [{ type: "text", text: asked }] : content });
 		} else if (entry.type === "PLANNER_RESPONSE") {
+			this.turns++;
 			// The steps after a response are its calls, in order.
 			for (const [i, call] of (entry.tool_calls ?? []).entries()) {
 				const command = call.args?.CommandLine;
@@ -571,6 +629,185 @@ async function diagnose(asked: { conversation: string; edited: string | null; to
 	return parts.length ? { text: parts.join("\n\n") } : {};
 }
 
+type TtsrRequest =
+	| {
+			ttsr: "pre";
+			conversation: string;
+			callId: string;
+			tool: string;
+			path?: string | null;
+			text: string;
+			cwd?: string | null;
+	  }
+	| {
+			ttsr: "post";
+			conversation: string;
+			callId: string;
+			failed?: boolean;
+	  };
+
+type TtsrChat = {
+	manager: any;
+	cwd: string;
+	turns: number;
+	log: Conversation;
+	pending: Map<string, any[]>;
+};
+
+const ttsrChats = new Map<string, Promise<TtsrChat>>();
+
+function withinWorkspace(candidate: string | null | undefined): string {
+	const root = process.cwd();
+	if (!candidate) return root;
+	const resolved = resolve(candidate);
+	const rel = relative(root, resolved);
+	return rel && (rel.startsWith("..") || isAbsolute(rel)) ? root : resolved;
+}
+
+function pathCandidates(rawPath: string | null | undefined, cwd: string): string[] | undefined {
+	const trimmed = rawPath?.trim();
+	if (!trimmed) return undefined;
+	const normalized = trimmed.replaceAll("\\", "/");
+	const candidates = new Set<string>([normalized]);
+	if (normalized.startsWith("./")) candidates.add(normalized.slice(2));
+	const absolute = isAbsolute(trimmed) ? normalize(trimmed) : resolve(cwd, trimmed);
+	candidates.add(absolute.replaceAll("\\", "/"));
+	const rel = relative(cwd, absolute).replaceAll("\\", "/");
+	if (rel && rel !== "." && !rel.startsWith("../") && rel !== "..") candidates.add(rel);
+	return Array.from(candidates);
+}
+
+function displayRulePath(rulePath: string, cwd: string): string {
+	if (!isAbsolute(rulePath)) return rulePath;
+	const rel = relative(resolve(cwd), resolve(rulePath));
+	if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel;
+	const home = relative(homedir(), resolve(rulePath));
+	if (home && !home.startsWith("..") && !isAbsolute(home)) return `~/${home}`;
+	return rulePath;
+}
+
+function ttsrChat(conversation: string, cwd?: string | null): Promise<TtsrChat> {
+	const existing = ttsrChats.get(conversation);
+	if (existing) return existing;
+	const created = (async (): Promise<TtsrChat> => {
+		loadingTtsr ??= loadTtsr();
+		const mod = await loadingTtsr;
+		const safeCwd = withinWorkspace(cwd);
+		const settings = await mod.Settings.init({ cwd: safeCwd });
+		mod.initializeWithSettings(settings);
+		const cfg = mod.cfgTtsr.get(settings);
+		const manager = new mod.TtsrManager(cfg);
+		const result = await mod.loadCapability(mod.ruleCapability.id, { cwd: safeCwd });
+		mod.bucketRules(result.items, manager, {
+			builtinRules: cfg.builtinRules,
+			disabledRules: cfg.disabledRules,
+			agentName: "main",
+		});
+		const log = new Conversation(
+			join(generated(conversation), "logs/transcript_full.jsonl"),
+			null,
+			trimmedFile(conversation),
+		);
+		log.read();
+		const byTurn = new Map<number, string[]>();
+		for (const [name, turn] of log.ttsrInjected) {
+			const list = byTurn.get(turn) ?? [];
+			list.push(name);
+			byTurn.set(turn, list);
+		}
+		for (let turn = 0; turn <= log.turns; turn++) {
+			const injected = byTurn.get(turn);
+			if (injected) manager.markInjectedByNames(injected);
+			if (turn < log.turns) manager.incrementMessageCount();
+		}
+		return { manager, cwd: safeCwd, turns: log.turns, log, pending: new Map() };
+	})();
+	created.catch(() => ttsrChats.delete(conversation));
+	ttsrChats.set(conversation, created);
+	return created;
+}
+
+/** Enforces omp's TTSR rules on tool calls: blocks interrupting matches before execution, queues others for after. */
+async function ttsr(asked: TtsrRequest) {
+	if (!/^[\w-]+$/.test(asked.conversation)) throw new Error("not a conversation");
+	if (asked.ttsr === "post") {
+		const existing = ttsrChats.get(asked.conversation);
+		if (!existing) return {};
+		const chat = await existing;
+		const rules = chat.pending.get(asked.callId);
+		chat.pending.delete(asked.callId);
+		if (!rules?.length || asked.failed) return {};
+		const mod = await (loadingTtsr ??= loadTtsr());
+		const reminder = rules
+			.map((rule: any) =>
+				mod.prompt.render(mod.reminderTemplate, {
+					name: rule.name,
+					path: displayRulePath(rule.path, chat.cwd),
+					content: rule.content,
+					builtin: rule._source?.provider === mod.BUILTIN_DEFAULTS_PROVIDER_ID,
+				}),
+			)
+			.join("\n\n");
+		chat.manager.markInjectedByNames(rules.map((rule: any) => rule.name));
+		return { text: reminder };
+	}
+
+	const chat = await ttsrChat(asked.conversation, asked.cwd);
+	if (!chat.manager.hasRules()) return {};
+	chat.log.read();
+	while (chat.turns < chat.log.turns) {
+		chat.manager.incrementMessageCount();
+		chat.turns++;
+	}
+	const streamKey = `toolcall:${asked.callId}`;
+	const context = {
+		source: "tool" as const,
+		toolName: asked.tool,
+		streamKey,
+		filePaths: pathCandidates(asked.path, chat.cwd),
+	};
+	let matches: any[];
+	const matched: Record<string, string> = {};
+	try {
+		const regexMatches: any[] = chat.manager.checkSnapshot(asked.text, context, { final: true });
+		for (const rule of regexMatches) {
+			const excerpt = chat.manager.matchExcerpt(rule.name, context);
+			if (excerpt !== undefined) matched[rule.name] = excerpt;
+		}
+		const astMatches: any[] = chat.manager.hasAstRules()
+			? await chat.manager.checkAstSnapshot(asked.text, context)
+			: [];
+		matches = [...regexMatches, ...astMatches].filter(
+			(rule, index, all) => all.findIndex((other) => other.name === rule.name) === index,
+		);
+	} finally {
+		chat.manager.clearStream(streamKey);
+	}
+	if (!matches.length) return {};
+
+	if (!matches.some((rule) => chat.manager.interrupts(rule, "tool"))) {
+		chat.pending.set(asked.callId, matches);
+		return { pending: true };
+	}
+
+	const mod = await (loadingTtsr ??= loadTtsr());
+	const rendered = matches
+		.map((rule) =>
+			mod.prompt.render(mod.interruptTemplate, {
+				name: rule.name,
+				path: displayRulePath(rule.path, chat.cwd),
+				matched: matched[rule.name] === undefined ? undefined : mod.escapeHarnessTags(JSON.stringify(matched[rule.name])),
+				content: rule.content,
+			}),
+		)
+		.join("\n\n");
+	chat.manager.markInjectedByNames(matches.map((rule) => rule.name));
+	const label = matches.length === 1 ? "rule" : "rules";
+	// Put the summary last so Tern's acp-concise (which shows a failed call's last line) names the triggered rule.
+	const summary = `TTSR matched ${label}: ${matches.map((rule) => rule.name).join(", ")}`;
+	return { block: true, reason: `${rendered}\n${summary}` };
+}
+
 const server = createServer({ allowHalfOpen: true }, (socket) => {
 	const chunks: Buffer[] = [];
 	socket.on("error", (error) => console.error(`agy-spotlight: ${error.message}`));
@@ -578,7 +815,9 @@ const server = createServer({ allowHalfOpen: true }, (socket) => {
 	socket.on("end", async () => {
 		try {
 			const asked = JSON.parse(Buffer.concat(chunks).toString());
-			socket.end(JSON.stringify(await ("edited" in asked ? diagnose(asked) : answer(asked))));
+			const reply =
+				"ttsr" in asked ? await ttsr(asked) : "edited" in asked ? await diagnose(asked) : await answer(asked);
+			socket.end(JSON.stringify(reply));
 		} catch (error) {
 			console.error(`agy-spotlight: ${error}`);
 			socket.end(JSON.stringify({ error: String(error) }));

@@ -818,9 +818,27 @@ def serve():
     server = socket.socket(socket.AF_UNIX)
     server.bind(sys.argv[3])
     server.listen()
+    pending = {{}}
     while True:
         client = server.accept()[0]
         got = json.loads(client.makefile("rb").read())
+        if "ttsr" in got:
+            key = (got["conversation"], got["callId"])
+            if got["ttsr"] == "pre":
+                open({str(asked)!r}, "w").write(json.dumps(got))
+                if "ArgumentParser" in got["text"]:
+                    reply = {{"block": True, "reason": "Use typer\\nTTSR matched rule: python-scripts-require-typer"}}
+                elif "cudaStreamCreate" in got["text"]:
+                    pending[key] = "<system-reminder rule=\\"prefer-cccl-runtime\\">Use CCCL</system-reminder>"
+                    reply = {{"pending": True}}
+                else:
+                    reply = {{}}
+            else:
+                reminder = pending.pop(key, None)
+                reply = {{"text": reminder}} if reminder and not got.get("failed") else {{}}
+            client.sendall(json.dumps(reply).encode())
+            client.close()
+            continue
         if "edited" in got:
             who = " by a subagent" if got["subagent"] else ""
             wrong = {{"text": "LSP Diagnostics for " + got["edited"] + who}} if got["edited"] else {{}}
@@ -1130,6 +1148,87 @@ def opens_a_usage_dialog_in_tern():
     client.close()
 
 
+def enforces_ttsr_rules():
+    home = shaping_home()
+    home.login(A)
+    asked = home.path / "asked.json"
+    client = Client(home)
+    while not list(home.path.glob(".gemini/antigravity-cli/*.sock")):
+        time.sleep(0.05)
+    artifacts = home.path / "brain/chat-1"
+
+    def run_hook(event, name, args, step, result="", error=""):
+        asked.unlink(missing_ok=True)
+        payload = {
+            "hookEventName": event,
+            "toolCall": {"id": f"call_{step}", "name": name, "args": args},
+            "stepIdx": step,
+            "result": result,
+            "error": error,
+            "artifactDirectoryPath": str(artifacts),
+            "conversationId": "chat-1",
+            "rootConversationId": "chat-1",
+            "cwd": "/work",
+        }
+        said = client.prompt("hook " + json.dumps(payload))[1]
+        got = json.loads(asked.read_text()) if asked.exists() else None
+        return json.loads(said), got
+
+    # Interrupting rule denies write_file before execution.
+    out, got = run_hook(
+        "PreToolUse",
+        "write_file",
+        {"Path": "/work/cli.py", "Content": "argparse.ArgumentParser()"},
+        1,
+    )
+    assert (
+        out["decision"] == "deny" and "python-scripts-require-typer" in out["reason"]
+    ), out
+    assert (got["tool"], got["path"]) == ("write", "/work/cli.py"), got
+
+    # edit_file joins multi-edit Replacement entries.
+    out, got = run_hook(
+        "PreToolUse",
+        "edit_file",
+        {
+            "Path": "/work/cli.py",
+            "Edits": [
+                {"Target": "a", "Replacement": "import argparse"},
+                {"Target": "b", "Replacement": "ArgumentParser()"},
+            ],
+        },
+        2,
+    )
+    assert out["decision"] == "deny", out
+    assert got["tool"] == "edit" and "ArgumentParser()" in got["text"], got
+
+    # run_command maps to bash and passes CommandLine.
+    out, got = run_hook("PreToolUse", "run_command", {"CommandLine": "echo hi"}, 3)
+    assert out == {} and (got["tool"], got["text"]) == ("bash", "echo hi"), (out, got)
+
+    # Non-interrupting rule allows PreToolUse and appends its reminder after diagnostics in PostToolUse.
+    cu = {"Path": "/work/k.cu", "Target": "a", "Replacement": "cudaStreamCreate(&s);"}
+    out, _ = run_hook("PreToolUse", "edit_file", cu, 4)
+    assert out == {}, out
+    out, _ = run_hook("PostToolUse", "edit_file", cu, 4, result="Applied 1 edit.")
+    assert out["overwriteResult"] == (
+        'Applied 1 edit.\n\nLSP Diagnostics for /work/k.cu\n\n<system-reminder rule="prefer-cccl-runtime">Use CCCL</system-reminder>'
+    ), out
+
+    # A failed PostToolUse drops the queued reminder instead of overwriting the result.
+    out, _ = run_hook("PreToolUse", "edit_file", cu, 5)
+    assert out == {}, out
+    out, _ = run_hook("PostToolUse", "edit_file", cu, 5, result="", error="edit failed")
+    assert out == {}, out
+
+    # Without a PreToolUse pending marker, PostToolUse does not query TTSR at all.
+    out, got = run_hook(
+        "PostToolUse", "run_command", {"CommandLine": "echo hi"}, 6, result="hi"
+    )
+    assert out == {} and got is None, (out, got)
+    client.close()
+
+
 for check in (
     rotates_when_an_account_runs_out,
     has_subagents_go_on_after_a_switch,
@@ -1149,6 +1248,7 @@ for check in (
     refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
     shortens_long_tool_output,
+    enforces_ttsr_rules,
     trims_a_long_chat_across_accounts,
     warns_when_agy_stores_chats_differently,
     opens_new_sessions_on_the_chosen_model,
