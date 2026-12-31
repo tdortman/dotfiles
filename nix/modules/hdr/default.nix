@@ -7,7 +7,22 @@
 
 let
   cfg = config.custom.hdr;
+  hdr-1000-script = pkgs.writeShellApplication {
+    name = "hdr-1000";
+    runtimeInputs = [ hdr-toggle-script ];
 
+    text = ''
+      exec hdr-toggle 1000 "$@"
+    '';
+  };
+  hdr-500-script = pkgs.writeShellApplication {
+    name = "hdr-500";
+    runtimeInputs = [ hdr-toggle-script ];
+
+    text = ''
+      exec hdr-toggle 500 "$@"
+    '';
+  };
   hdr-disable-script = pkgs.writeShellApplication {
     name = "hdr-disable";
     runtimeInputs = [ hdr-toggle-script ];
@@ -16,7 +31,6 @@ let
       exec hdr-toggle disable "$@"
     '';
   };
-
   hdr-enable-script = pkgs.writeShellApplication {
     name = "hdr-enable";
     runtimeInputs = [ hdr-toggle-script ];
@@ -25,21 +39,47 @@ let
       exec hdr-toggle enable "$@"
     '';
   };
-
   hdr-toggle-script = pkgs.writeShellApplication {
     name = "hdr-toggle";
 
     runtimeEnv = {
       DEFAULT_ICC_PROFILE = cfg.defaultIccProfile;
       DEFAULT_OUTPUT = if cfg.defaultOutput == null then "" else cfg.defaultOutput;
+
+      MONITOR_HDR_DEFAULT_MODE =
+        if cfg.monitorMode == null || cfg.monitorMode.defaultMode == null then
+          ""
+        else
+          cfg.monitorMode.defaultMode;
+
+      MONITOR_HDR_MODE_OUTPUTS =
+        if cfg.monitorMode == null then "" else lib.concatStringsSep "," cfg.monitorMode.outputs;
     };
 
-    runtimeInputs = with pkgs; [
-      jq
-      kdePackages.kscreen
-    ];
+    runtimeInputs =
+      (with pkgs; [
+        gawk
+        gnused
+        jq
+        kdePackages.kscreen
+      ])
+      ++ lib.optionals (cfg.monitorMode != null) [ mo32u24-hdr-mode-script ]
+      ++ lib.optionals (cfg.monitorMode != null && config.custom.display-layout.enable) [
+        config.system.build.displayLayout
+      ];
 
     text = builtins.readFile ./hdr-toggle.sh;
+  };
+  mo32u24-hdr-mode-script = pkgs.writeShellApplication {
+    name = "mo32u24-hdr-mode";
+    runtimeInputs = [ pkgs.python3 ];
+
+    text = ''
+      exec python3 ${./mo32u24-hdr-mode.py} \
+        ${lib.escapeShellArg cfg.monitorMode.ddcGpu} \
+        ${lib.escapeShellArg cfg.monitorMode.ddcOutput} \
+        "$@"
+    '';
   };
 in
 
@@ -81,7 +121,53 @@ in
       '';
     };
 
-    extraScripts = lib.mkEnableOption "extra helper scripts (hdr-enable, hdr-disable)";
+    extraScripts = lib.mkEnableOption "extra helper scripts (hdr-enable, hdr-disable, and hdr-500/hdr-1000 when monitorMode is set)";
+
+    monitorMode = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.submodule {
+          options = {
+            ddcGpu = lib.mkOption {
+              type = lib.types.str;
+              example = "0000:07:00.0";
+              description = "PCI address of the GPU carrying the monitor's DDC/CI I2C bus.";
+            };
+
+            ddcOutput = lib.mkOption {
+              type = lib.types.str;
+              example = "DP-1";
+              description = "DRM connector name on ddcGpu carrying the monitor's DDC/CI bus.";
+            };
+
+            defaultMode = lib.mkOption {
+              type = lib.types.nullOr (
+                lib.types.enum [
+                  "500"
+                  "1000"
+                ]
+              );
+
+              default = "500";
+              description = "HDR mode ensured by 'hdr-toggle enable' / 'toggle' on matching outputs. Null leaves the monitor mode alone.";
+            };
+
+            outputs = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+
+              example = [
+                "DP-1"
+                "HDMI-A-5"
+              ];
+
+              description = "KScreen output names corresponding to this monitor.";
+            };
+          };
+        }
+      );
+
+      default = null;
+      description = "Optional Gigabyte MO32U24 HDR mode switching (500 / 1000) via DDC/CI virtual OSD joystick.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -89,10 +175,16 @@ in
       cfg.package
       pkgs.vulkan-hdr-layer-kwin6
     ]
-    ++ lib.optionals cfg.extraScripts [
-      hdr-enable-script
-      hdr-disable-script
-    ]
+    ++ lib.optionals cfg.extraScripts (
+      [
+        hdr-enable-script
+        hdr-disable-script
+      ]
+      ++ lib.optionals (cfg.monitorMode != null) [
+        hdr-500-script
+        hdr-1000-script
+      ]
+    )
     ++ (
       let
         mpv-hdr-auto-script = pkgs.writeShellApplication {

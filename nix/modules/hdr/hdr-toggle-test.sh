@@ -24,15 +24,62 @@ if [[ "$*" == "list-outputs --json" ]]; then
 fi
 echo "$*" >>"$KSCREEN_CALLS"
 [[ -n "${KSCREEN_SET_ERR:-}" ]] && echo "$KSCREEN_SET_ERR" >&2
+if [[ "${KSCREEN_SET_EXIT:-0}" == "0" && "$2" == "set-hdr-and-wcg" ]]; then
+  val="$3"
+  tmp=$(jq --arg name "$1" --argjson v "$val" 'map(if .name == $name then .hdr = $v else . end)' "$KSCREEN_JSON")
+  printf '%s' "$tmp" >"$KSCREEN_JSON"
+fi
 exit "${KSCREEN_SET_EXIT:-0}"
 EOF
-chmod +x "$TMP/bin/kscreenctl"
+cat >"$TMP/bin/display-layout" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "current" ]]; then
+  [[ -s "$LAYOUT_FILE" ]] || exit 1
+  exec cat "$LAYOUT_FILE"
+fi
+echo "display-layout $*" >>"$KSCREEN_CALLS"
+printf '%s\n' "$1" >"$LAYOUT_FILE"
+EOF
+cat >"$TMP/bin/mo32u24-hdr-mode" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == "status" ]]; then
+  echo "${MONITOR_MODE_STATUS:-500}"
+  exit "${MONITOR_MODE_EXIT:-0}"
+fi
+echo "mo32u24-hdr-mode $*" >>"$KSCREEN_CALLS"
+[[ -n "${MONITOR_MODE_ERR:-}" ]] && echo "$MONITOR_MODE_ERR" >&2
+if [[ -n "${HOTPLUG_DROP_HDR_OUTPUT:-}" ]]; then
+  tmp=$(jq --arg name "$HOTPLUG_DROP_HDR_OUTPUT" 'map(if .name == $name then .hdr = false else . end)' "$KSCREEN_JSON")
+  printf '%s' "$tmp" >"$KSCREEN_JSON"
+fi
+if [[ -n "${HOTPLUG_JUMP_LAYOUT:-}" ]]; then
+  printf '%s\n' "$HOTPLUG_JUMP_LAYOUT" >"$LAYOUT_FILE"
+fi
+exit "${MONITOR_MODE_EXIT:-0}"
+EOF
+cat >"$TMP/bin/kscreen-doctor" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-o" && -n "${KSCREEN_PEAK_NITS:-}" ]]; then
+  cat <<OUT
+Output: 1 eDP-1 uuid-edp
+	Peak brightness: ${KSCREEN_PEAK_NITS} nits
+Output: 2 HDMI-A-1 uuid-hdmi
+	Peak brightness: ${KSCREEN_PEAK_NITS} nits
+OUT
+fi
+EOF
+chmod +x "$TMP/bin/kscreenctl" "$TMP/bin/kscreen-doctor" "$TMP/bin/display-layout" "$TMP/bin/mo32u24-hdr-mode"
 export PATH="$TMP/bin:$PATH"
 
-# configure <defaultOutput> <defaultIcc>: the variables that default.nix sets
-configure() { export DEFAULT_OUTPUT="$1" DEFAULT_ICC_PROFILE="$2"; }
+# configure <defaultOutput> <defaultIcc> [monitorModeOutputs] [monitorDefaultMode]
+configure() { export DEFAULT_OUTPUT="$1" DEFAULT_ICC_PROFILE="$2" MONITOR_HDR_MODE_OUTPUTS="${3:-}" MONITOR_HDR_DEFAULT_MODE="${4:-}"; }
 
-fixture() { printf '%s' "$1" >"$TMP/snap.json"; : >"$CALLS"; unset KSCREEN_J_FAIL KSCREEN_SET_EXIT KSCREEN_SET_ERR || true; }
+fixture() {
+  printf '%s' "$1" >"$TMP/snap.json"
+  : >"$CALLS"
+  : >"$TMP/layout"
+  unset KSCREEN_J_FAIL KSCREEN_SET_EXIT KSCREEN_SET_ERR KSCREEN_PEAK_NITS MONITOR_MODE_EXIT MONITOR_MODE_ERR MONITOR_MODE_STATUS HOTPLUG_DROP_HDR_OUTPUT HOTPLUG_JUMP_LAYOUT || true
+}
 
 # run <XDG_CURRENT_DESKTOP or - to unset> <args...>
 run() {
@@ -40,9 +87,9 @@ run() {
   : >"$CALLS"
   set +e
   if [[ "$sess" == "-" ]]; then
-    OUT=$(env -u XDG_CURRENT_DESKTOP KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
+    OUT=$(env -u XDG_CURRENT_DESKTOP LAYOUT_FILE="$TMP/layout" KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
   else
-    OUT=$(env -u DESKTOP_SESSION XDG_CURRENT_DESKTOP="$sess" KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
+    OUT=$(env -u DESKTOP_SESSION LAYOUT_FILE="$TMP/layout" XDG_CURRENT_DESKTOP="$sess" KSCREEN_JSON="$TMP/snap.json" KSCREEN_CALLS="$CALLS" bash -e -u "$SCRIPT" "$@" 2>&1)
   fi
   RC=$?
   set -e
@@ -115,6 +162,52 @@ check "explicit CLI matching config default gets default ICC" 0 "" "eDP-1 set-ic
 configure "HDMI-A-1" ""
 fixture "$INTEL_PRIMARY"; run KDE enable
 check "explicit config default honored" 0 "" "HDMI-A-1 set-hdr-and-wcg true"
+
+configure "" "" ""
+fixture "$INTEL_PRIMARY"; run KDE 500
+check "500 refused when monitorMode unconfigured" 1 "not configured" "!calls"
+
+configure "" "" "eDP-1,HDMI-A-1"
+fixture "$INTEL_PRIMARY"; run KDE 500
+check "500 enables HDR first then switches monitor" 0 "" "eDP-1 set-hdr-and-wcg true"
+check "500 calls mo32u24-hdr-mode" 0 "" "mo32u24-hdr-mode 500 eDP-1"
+fixture "$NVIDIA_PRIMARY"; run KDE 1000
+check "1000 skips kscreenctl when HDR already enabled" 0 "" "!set-hdr-and-wcg"
+check "1000 calls mo32u24-hdr-mode 1000" 0 "" "mo32u24-hdr-mode 1000 HDMI-A-1"
+fixture "$INTEL_PRIMARY"; KSCREEN_SET_EXIT=3 run KDE 1000
+check "failed HDR enable skips monitor switch" 3 "" "!mo32u24-hdr-mode"
+fixture "$NVIDIA_PRIMARY"; MONITOR_MODE_EXIT=1 MONITOR_MODE_ERR="mo32u24-hdr-mode: failed" run KDE 1000
+check "monitor switch failure propagates" 1 "mo32u24-hdr-mode: failed" "mo32u24-hdr-mode 1000 HDMI-A-1"
+
+configure "" "" "HDMI-A-1"
+fixture "$INTEL_PRIMARY"; run KDE 500
+check "500 refused on non-matching output" 1 "not configured for output 'eDP-1'" "!calls"
+
+configure "" "" "eDP-1,HDMI-A-1" "500"
+fixture "$INTEL_PRIMARY"; run KDE enable
+check "enable enforces default 500 on configured output" 0 "" "mo32u24-hdr-mode 500 eDP-1"
+fixture "$INTEL_PRIMARY"; run KDE toggle
+check "toggle on enforces default 500" 0 "" "mo32u24-hdr-mode 500 eDP-1"
+fixture "$NVIDIA_PRIMARY"; run KDE toggle
+check "toggle off skips monitor mode helper" 0 "" "!mo32u24-hdr-mode"
+fixture "$NVIDIA_PRIMARY"; MONITOR_MODE_STATUS=1000 run KDE mode
+check "mode reports current monitor HDR mode" 0 "1000" "!calls"
+
+# KWin EDID hotplug reconciliation: layout jump and hdr=false reload both get repaired.
+configure "" "" "eDP-1,HDMI-A-1" "500"
+fixture "$NVIDIA_PRIMARY"
+printf 'nvidia\n' >"$TMP/layout"
+HOTPLUG_JUMP_LAYOUT=intel HOTPLUG_DROP_HDR_OUTPUT=HDMI-A-1 run KDE 1000
+check "reconciles layout after EDID hotplug jump" 0 "" "display-layout nvidia"
+check "re-enables HDR if new EDID UUID loaded hdr=false" 0 "" "HDMI-A-1 set-hdr-and-wcg true"
+
+# Stale KWin EDID peak brightness on NVIDIA HDMI gets overridden to match active mode.
+fixture "$NVIDIA_PRIMARY"; KSCREEN_PEAK_NITS=519 run KDE 1000
+check "stale 519 nits peak in 1000 mode applies 1037 override" 0 "" "HDMI-A-1 set-max-peak-brightness-override 1037"
+fixture "$NVIDIA_PRIMARY"; KSCREEN_PEAK_NITS=1037 run KDE 1000
+check "matching 1037 nits EDID leaves override cleared" 0 "" "!set-max-peak-brightness-override 1037"
+fixture "$NVIDIA_PRIMARY"; KSCREEN_PEAK_NITS=1037 run KDE 500
+check "stale 1037 nits peak in 500 mode applies 519 override" 0 "" "HDMI-A-1 set-max-peak-brightness-override 519"
 
 
 exit "$FAIL"
