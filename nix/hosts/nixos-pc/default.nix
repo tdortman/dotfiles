@@ -139,12 +139,14 @@
               input = 15;
               output = "DP-1";
               gpu = "0000:07:00.0";
+              mode = "3840x2160@240";
               primary = true;
               scale = 1.3;
             }
             {
               output = "DP-2";
               gpu = "0000:07:00.0";
+              mode = "2560x1440@240";
             }
           ];
         }
@@ -163,12 +165,14 @@
               };
 
               gpu = "0000:0d:00.0";
+              mode = "3840x2160@240";
               primary = true;
               scale = 1.0;
             }
             {
               output = "DP-2";
               gpu = "0000:07:00.0";
+              mode = "2560x1440@240";
             }
           ];
         }
@@ -196,6 +200,16 @@
     hdr = {
       enable = true;
       extraScripts = true;
+
+      monitorMode = {
+        ddcGpu = "0000:07:00.0";
+        ddcOutput = "DP-1";
+
+        outputs = [
+          "DP-1"
+          "HDMI-A-5"
+        ];
+      };
     };
 
     intel.enable = true;
