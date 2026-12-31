@@ -1,7 +1,7 @@
 ---
 name: no-clippy-bypass
 description: "Fix the underlying code that triggers a compiler or Clippy warning instead of suppressing it with `#[allow(...)]` or `#[expect(...)]`. The only acceptable suppression is `#[allow(unsafe_code)]` on actual unsafe code."
-condition: "#[(allow|expect)\((dead_code|clippy::[a-zA-Z_]+)\)\]"
+condition: '#!?\[\s*(?:allow|expect)\s*\([^)]*\b(?:dead_code|clippy::[a-zA-Z0-9_]+)\b'
 scope: ["tool:edit(*.rs)", "tool:write(*.rs)"]
 ---
 
