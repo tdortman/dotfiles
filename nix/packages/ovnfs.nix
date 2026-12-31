@@ -11,13 +11,13 @@
 
 buildGo127Module (finalAttrs: {
   pname = "ovnfs";
-  version = "0.13.6";
+  version = "0.13.7";
 
   src = fetchFromGitHub {
     owner = "stencil-hq";
     repo = "ovnfs";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-kwZTADU6ydVEKjsY7cIVkx6zSmAqiPIZjYlO67l6VOw=";
+    hash = "sha256-bL06YnKjYAqyLcYINvzLjgYDCVpCKuhiF4Pb0N0S1eY=";
   };
 
   # Go only stamps the module version into builds made by `go install pkg@version`, so a
