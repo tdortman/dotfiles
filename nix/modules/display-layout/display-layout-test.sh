@@ -164,6 +164,18 @@ EOF
   cat >"$TMP/bin/ddcutil" <<'EOF'
 #!/usr/bin/env bash
 echo "ddcutil $*" >>"$KSCREEN_CALLS"
+if [[ "$*" == *"getvcp ae"* && -n "${DDC_VCP_AE_SEQ:-}" && -f "$DDC_VCP_AE_SEQ" ]]; then
+  idx=$(cat "$DDC_VCP_AE_IDX" 2>/dev/null || echo 0)
+  total=$(wc -l <"$DDC_VCP_AE_SEQ")
+  line_no=$((idx + 1))
+  if ((line_no > total)); then line_no="$total"; fi
+  echo $((idx + 1)) >"$DDC_VCP_AE_IDX"
+  line=$(sed -n "${line_no}p" "$DDC_VCP_AE_SEQ")
+  rc="${line%% *}"
+  body="${line#* }"
+  [[ "$body" != "$line" ]] && printf '%s\n' "$body"
+  exit "$rc"
+fi
 exit "${DDC_EXIT:-0}"
 EOF
   chmod +x "$TMP/bin/"*
@@ -172,7 +184,9 @@ EOF
   mkdir -p "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-1" \
     "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-2" \
     "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-3" \
-    "$FAKESYS/bus/pci/devices/0000:00:0b.0/drm/card1/card1-HDMI-A-5"
+    "$FAKESYS/bus/pci/devices/0000:00:0b.0/drm/card1/card1-HDMI-A-5" \
+    "$FAKESYS/i2c-8"
+  ln -s "$FAKESYS/i2c-8" "$FAKESYS/bus/pci/devices/0000:00:0a.0/drm/card0/card0-DP-1/ddc"
   sed "s|/sys/bus|$FAKESYS/bus|g" "$HERE/display-layout.py" >"$TMP/display-layout.py"
 }
 
@@ -181,16 +195,25 @@ fixture() {
   printf '%s' "$1" >"$TMP/pre.json"
   printf '%s' "$2" >"$TMP/post.json"
   echo 0 >"$COUNT"
+  echo 0 >"$TMP/vcp_idx"
   : >"$CALLS"
+  rm -f "$TMP/vcp_seq"
   unset KSCREEN_SET_EXIT DDC_EXIT || true
+}
+
+# ddc_ae_seq <lines...>: script sequential "<rc> <stdout>" replies for getvcp ae
+ddc_ae_seq() {
+  printf '%s\n' "$@" >"$TMP/vcp_seq"
+  echo 0 >"$TMP/vcp_idx"
 }
 
 # run <args...>: run display-layout with ACTIVE_CONFIG and the fakes
 run() {
   : >"$CALLS"
   echo 0 >"$COUNT"
+  echo 0 >"$TMP/vcp_idx"
   set +e
-  OUT=$(PATH="$TMP/bin:$PATH" KSCREEN_PRE="$TMP/pre.json" KSCREEN_POST="$TMP/post.json" KSCREEN_COUNT="$COUNT" KSCREEN_CALLS="$CALLS" python3 "$TMP/display-layout.py" "$ACTIVE_CONFIG" "$@" 2>&1)
+  OUT=$(PATH="$TMP/bin:$PATH" DISPLAY_LAYOUT_DELAY_SCALE=0 DDC_VCP_AE_SEQ="$TMP/vcp_seq" DDC_VCP_AE_IDX="$TMP/vcp_idx" KSCREEN_PRE="$TMP/pre.json" KSCREEN_POST="$TMP/post.json" KSCREEN_COUNT="$COUNT" KSCREEN_CALLS="$CALLS" python3 "$TMP/display-layout.py" "$ACTIVE_CONFIG" "$@" 2>&1)
   RC=$?
   set -e
 }
@@ -509,5 +532,108 @@ mk_frag "$TMP/bad-mode.nix" '
       ];
 '
 expect_fail "malformed mode rejected at package build" "$TMP/bad-mode.nix"
+
+# DDC signal-lock verification and automatic Out-of-Range mode-bounce recovery.
+mk_frag "$TMP/ddc-lock.nix" '
+      enable = true;
+      loginLayout = "intel";
+      ddc.enable = true;
+      layouts = [
+        {
+          name = "intel";
+          outputs = [
+            { gpu = "0000:00:0a.0"; output = "DP-1"; primary = true; mode = "3840x2160@240"; input = 15; }
+            { gpu = "0000:00:0a.0"; output = "DP-2"; mode = "2560x1440@240"; }
+          ];
+          disabledOutputs = [ ];
+        }
+        {
+          name = "nvidia";
+          outputs = [
+            {
+              gpu = "0000:00:0b.0";
+              output = "HDMI-A-5";
+              primary = true;
+              mode = "3840x2160@240";
+              input = 17;
+              ddcControl = { gpu = "0000:00:0a.0"; output = "DP-1"; };
+            }
+            { gpu = "0000:00:0a.0"; output = "DP-2"; mode = "2560x1440@240"; }
+          ];
+          disabledOutputs = [ ];
+        }
+      ];
+'
+eval_frag "$TMP/ddc-lock.nix" >"$TMP/ddc-lock.json"
+ACTIVE_CONFIG="$TMP/ddc-lock.json"
+DP1_DIS_240='{"name":"DP-1","connected":true,"enabled":false,"priority":0,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"2","preferredModes":["1"],"modes":[{"id":"1","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"2","size":{"width":3840,"height":2160},"refreshRate":240.0},{"id":"3","size":{"width":3840,"height":2160},"refreshRate":120.0}]}'
+DP1_ON_240='{"name":"DP-1","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"2","preferredModes":["1"],"modes":[{"id":"1","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"2","size":{"width":3840,"height":2160},"refreshRate":240.0},{"id":"3","size":{"width":3840,"height":2160},"refreshRate":120.0}]}'
+HDMI_ON_240='{"name":"HDMI-A-5","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"88","preferredModes":["87"],"modes":[{"id":"87","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"88","size":{"width":3840,"height":2160},"refreshRate":240.0}]}'
+HDMI_DIS_240='{"name":"HDMI-A-5","connected":true,"enabled":false,"priority":0,"pos":{"x":0,"y":0},"size":{"width":3840,"height":2160},"scale":1,"currentModeId":"88","preferredModes":["87"],"modes":[{"id":"87","size":{"width":3840,"height":2160},"refreshRate":60.0},{"id":"88","size":{"width":3840,"height":2160},"refreshRate":240.0}]}'
+
+# Healthy switch locks cleanly on VCP 0xae without bouncing.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq "0 VCP AE C 24050 65535"
+run intel
+check "healthy DDC switch locks without bounce" 0 "" "ddcutil --bus 8 --terse getvcp ae"
+check "healthy DDC switch does not bounce to 60 Hz" 0 "" "!output.DP-1.mode.1"
+
+# Slow input switch settles on a later poll without bouncing.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq "1 DDC communication failed" "0 VCP AE C 50 65535" "0 VCP AE C 24050 65535"
+run intel
+check "monitor settling on later poll skips bounce" 0 "" "!output.DP-1.mode.1"
+
+# Out-of-Range (0.50 Hz) after nvidia -> intel switch recovers via preferred 60 Hz -> 240 Hz bounce.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 6050 65535" \
+  "0 VCP AE C 24050 65535"
+run intel
+check "out-of-range switch logs recovery bounce" 0 "bouncing via mode 1" "kscreen-doctor output.DP-1.mode.1"
+check "out-of-range switch restores 240 Hz after bounce" 0 "" "kscreen-doctor output.DP-1.mode.2"
+
+# Re-running the active layout while stuck in Out-of-Range also recovers via mode bounce.
+fixture "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 50 65535" \
+  "0 VCP AE C 6050 65535" \
+  "0 VCP AE C 24050 65535"
+run intel
+check "already-active stuck output recovers on re-apply" 0 "bouncing via mode 1" "kscreen-doctor output.DP-1.mode.1"
+
+# MCCS 0xffff (655.35 Hz) sentinel is also treated as out-of-range and recovered.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq \
+  "0 VCP AE C 65535 65535" \
+  "0 VCP AE C 65535 65535" \
+  "0 VCP AE C 65535 65535" \
+  "0 VCP AE C 6050 65535" \
+  "0 VCP AE C 24050 65535"
+run intel
+check "MCCS 0xffff out-of-range sentinel triggers bounce" 0 "bouncing via mode 1" "kscreen-doctor output.DP-1.mode.1"
+
+# Persistent unlock after exhausting bounce attempts fails visibly.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq "0 VCP AE C 50 65535"
+run intel
+check "persistent out-of-range fails visibly after bounces" 1 "failed to lock at 240.0 Hz" "kscreen-doctor output.DP-1.mode.1"
+
+# Monitor without VCP 0xae support skips verification cleanly.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq "1 VCP AE ERR"
+run intel
+check "unsupported VCP 0xae skips bounce cleanly" 0 "" "!output.DP-1.mode.1"
+
+# Unreadable DDC bus warns without failing or bouncing.
+fixture "$(snap "$DP1_DIS_240,$HDMI_ON_240,$DP2_240")" "$(snap "$DP1_ON_240,$HDMI_DIS_240,$DP2_240")"
+ddc_ae_seq "1 DDC communication failed for monitor on bus /dev/i2c-8"
+run intel
+check "unreadable DDC warns without bouncing" 0 "could not verify signal lock" "!output.DP-1.mode.1"
 
 exit "$FAIL"

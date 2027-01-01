@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 import sys
+import time
 
 with open(sys.argv[1], encoding="utf-8") as config_file:
     CONFIG = json.load(config_file)
@@ -18,6 +19,15 @@ MANAGED = CONFIG["managed"]
 LOGIN = CONFIG["login"]
 DDC_ENABLE = CONFIG["ddcEnable"]
 MODES = ["cycle", "current"] + [layout["name"] for layout in LAYOUTS]
+
+DELAY_SCALE = float(os.environ.get("DISPLAY_LAYOUT_DELAY_SCALE", "1.0"))
+SIGNAL_SETTLE_SECONDS = 2.0
+SIGNAL_POLL_SECONDS = 0.5
+SIGNAL_TIMEOUT_SECONDS = 5.0
+SIGNAL_ACTIVE_TIMEOUT_SECONDS = 2.0
+BOUNCE_FALLBACK_SETTLE_SECONDS = 1.0
+BOUNCE_FALLBACK_TIMEOUT_SECONDS = 4.0
+MAX_SIGNAL_BOUNCES = 2
 
 
 class PrepareError(Exception):
@@ -295,6 +305,11 @@ def resolve_ddc_bus(gpu, connector):
     return bus
 
 
+def sleep(seconds):
+    if DELAY_SCALE > 0 and seconds > 0:
+        time.sleep(seconds * DELAY_SCALE)
+
+
 def apply_ddc(selected):
     jobs = []
     for item in selected:
@@ -307,6 +322,7 @@ def apply_ddc(selected):
                 item["input"],
             )
         )
+    buses = {}
     for output, bus, value in jobs:
         proc = subprocess.run(
             ["ddcutil", "--bus", bus, "setvcp", "60", f"0x{value:02x}"], check=False
@@ -319,6 +335,197 @@ def apply_ddc(selected):
                 + output
                 + "' (see ddcutil output)."
             )
+        buses[output] = bus
+    return buses
+
+
+def find_mode(entry, mode_id):
+    for mode in entry.get("modes") or []:
+        if str(mode.get("id")) == str(mode_id):
+            return mode
+    return None
+
+
+def mode_hz(mode):
+    hz = (mode or {}).get("refreshRate")
+    if isinstance(hz, bool) or not isinstance(hz, (int, float)) or hz <= 0:
+        return None
+    return float(hz)
+
+
+def pick_fallback_mode(entry, target_mode_id):
+    target = find_mode(entry, target_mode_id)
+    target_hz = mode_hz(target)
+    if target is None or target_hz is None:
+        return None
+    target_size = target.get("size") or {}
+    preferred = {str(mid) for mid in (entry.get("preferredModes") or [])}
+    same_res = []
+    for mode in entry.get("modes") or []:
+        mid = str(mode.get("id"))
+        hz = mode_hz(mode)
+        if mid == str(target_mode_id) or hz is None:
+            continue
+        if (mode.get("size") or {}) == target_size:
+            same_res.append((mid, hz))
+    if not same_res:
+        return None
+    lower = [candidate for candidate in same_res if candidate[1] < target_hz - 1.0]
+    pool = lower or same_res
+    return min(
+        pool,
+        key=lambda candidate: (
+            0 if candidate[0] in preferred else 1,
+            abs(candidate[1] - 60.0),
+            candidate[1],
+        ),
+    )
+
+
+def output_active_at_target(item, live):
+    entry = live.get(item["output"])
+    if entry is None or entry.get("enabled") is not True:
+        return False
+    return item["modeId"] is None or str(entry.get("currentModeId")) == item["modeId"]
+
+
+def read_vertical_hz(bus):
+    # MCCS VCP 0xae reports vertical frequency in 0.01 Hz units.
+    proc = subprocess.run(
+        ["ddcutil", "--bus", bus, "--terse", "getvcp", "ae"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "VCP" and parts[1].upper() == "AE":
+            if parts[2] == "C" and len(parts) >= 4:
+                try:
+                    return ("value", int(parts[3]) / 100.0)
+                except ValueError:
+                    return ("error", None)
+            if parts[2] in ("ERR", "UNSUPPORTED"):
+                return ("unsupported", None)
+    return ("error", None)
+
+
+def signal_locked(hz, expected_hz):
+    # Rejects no-sync (0 / 0.50 Hz) and MCCS out-of-range (0xffff = 655.35 Hz)
+    # while allowing VRR to run below the mode's nominal refresh rate.
+    return 10.0 <= hz <= min(expected_hz + 5.0, 650.0)
+
+
+def wait_for_signal_lock(bus, expected_hz, settle_s, timeout_s):
+    sleep(settle_s)
+    deadline = time.monotonic() + timeout_s * DELAY_SCALE
+    last_hz = None
+    attempts = 0
+    while True:
+        kind, hz = read_vertical_hz(bus)
+        if kind == "unsupported":
+            return ("unsupported", None)
+        if kind == "value" and hz is not None:
+            last_hz = hz
+            if signal_locked(hz, expected_hz):
+                return ("locked", hz)
+        attempts += 1
+        if time.monotonic() >= deadline and (DELAY_SCALE > 0 or attempts >= 3):
+            break
+        sleep(SIGNAL_POLL_SECONDS)
+    if last_hz is None:
+        return ("unreadable", None)
+    return ("unlocked", last_hz)
+
+
+def set_output_mode(output, mode_id):
+    proc = subprocess.run(
+        ["kscreen-doctor", "output." + output + ".mode." + mode_id], check=False
+    )
+    if proc.returncode != 0:
+        fail(
+            "kscreen-doctor failed to set mode '"
+            + mode_id
+            + "' on output '"
+            + output
+            + "'."
+        )
+
+
+def ensure_signal_lock(selected, pre_live, post_live, ddc_buses):
+    # A multi-input monitor switched straight into a high-bandwidth DSC mode can
+    # report "Out of Range" (VCP 0xae ~0 Hz) even while DRM reports link-status=Good.
+    # Detect that over DDC and bounce through an uncompressed same-resolution mode.
+    bounced = False
+    for item in selected:
+        output = item["output"]
+        bus = ddc_buses.get(output)
+        if bus is None:
+            continue
+        entry = post_live.get(output)
+        if entry is None:
+            continue
+        target_mode_id = item["modeId"] or str(entry.get("currentModeId") or "")
+        target_hz = mode_hz(find_mode(entry, target_mode_id))
+        if not target_mode_id or target_hz is None:
+            continue
+        was_active = output_active_at_target(item, pre_live)
+        settle_s = 0.0 if was_active else SIGNAL_SETTLE_SECONDS
+        timeout_s = (
+            SIGNAL_ACTIVE_TIMEOUT_SECONDS if was_active else SIGNAL_TIMEOUT_SECONDS
+        )
+        status, last_hz = wait_for_signal_lock(bus, target_hz, settle_s, timeout_s)
+        if status in ("locked", "unsupported"):
+            continue
+        if status == "unreadable" or last_hz is None:
+            print(
+                "display-layout: could not verify signal lock on '"
+                + output
+                + "' via DDC",
+                file=sys.stderr,
+            )
+            continue
+        fallback = pick_fallback_mode(entry, target_mode_id)
+        if fallback is None:
+            fail(
+                "output '"
+                + output
+                + f"' did not lock at {target_hz:.1f} Hz (monitor reported {last_hz:.2f} Hz) and has no alternate mode to bounce."
+            )
+        fallback_id, fallback_hz = fallback
+        for attempt in range(1, MAX_SIGNAL_BOUNCES + 1):
+            print(
+                "display-layout: "
+                + output
+                + f" did not lock at {target_hz:.1f} Hz (monitor reported {last_hz:.2f} Hz); "
+                + f"bouncing via mode {fallback_id} ({fallback_hz:.1f} Hz) "
+                + f"(attempt {attempt}/{MAX_SIGNAL_BOUNCES})",
+                file=sys.stderr,
+            )
+            set_output_mode(output, fallback_id)
+            wait_for_signal_lock(
+                bus,
+                fallback_hz,
+                BOUNCE_FALLBACK_SETTLE_SECONDS,
+                BOUNCE_FALLBACK_TIMEOUT_SECONDS,
+            )
+            set_output_mode(output, target_mode_id)
+            bounced = True
+            status, hz = wait_for_signal_lock(
+                bus, target_hz, SIGNAL_SETTLE_SECONDS, SIGNAL_TIMEOUT_SECONDS
+            )
+            if status == "locked":
+                break
+            if hz is not None:
+                last_hz = hz
+        else:
+            fail(
+                "output '"
+                + output
+                + f"' failed to lock at {target_hz:.1f} Hz after {MAX_SIGNAL_BOUNCES} recovery bounces "
+                + f"(monitor reported {last_hz:.2f} Hz)."
+            )
+    return bounced
 
 
 def apply_layout(layout, live):
@@ -349,8 +556,7 @@ def apply_layout(layout, live):
             + ")."
         )
     check_ownership(selected)
-    if DDC_ENABLE:
-        apply_ddc(selected)
+    ddc_buses = apply_ddc(selected) if DDC_ENABLE else {}
     args = []
     for item in selected:
         args += [
@@ -379,10 +585,17 @@ def apply_layout(layout, live):
     # kscreen-doctor can succeed while KWin rejects the change. Compare
     # the original plan: re-preparing here could silently accept a
     # target output disappearing mid-apply.
-    if not state_matches(selected, by_name(kscreen_snapshot())):
+    post_live = by_name(kscreen_snapshot())
+    if not state_matches(selected, post_live):
         fail(
             "compositor did not apply the requested layout; check that this display session is active."
         )
+    if (
+        ddc_buses
+        and ensure_signal_lock(selected, live, post_live, ddc_buses)
+        and not state_matches(selected, by_name(kscreen_snapshot()))
+    ):
+        fail("compositor did not keep the requested layout after signal-lock recovery.")
 
 
 def main():
