@@ -214,6 +214,9 @@
           "HDMI-A-5"
         ];
       };
+
+      # Cap HDR reference white at 203 nits so KWin skips tonemapping and keeps NVIDIA direct scanout.
+      sdrBrightness = 203;
     };
 
     intel.enable = true;

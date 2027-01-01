@@ -45,6 +45,7 @@ let
     runtimeEnv = {
       DEFAULT_ICC_PROFILE = cfg.defaultIccProfile;
       DEFAULT_OUTPUT = if cfg.defaultOutput == null then "" else cfg.defaultOutput;
+      HDR_SDR_BRIGHTNESS = if cfg.sdrBrightness == null then "" else toString cfg.sdrBrightness;
 
       MONITOR_HDR_DEFAULT_MODE =
         if cfg.monitorMode == null || cfg.monitorMode.defaultMode == null then
@@ -167,6 +168,13 @@ in
 
       default = null;
       description = "Optional Gigabyte MO32U24 HDR mode switching (500 / 1000) via DDC/CI virtual OSD joystick.";
+    };
+
+    sdrBrightness = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 100 1000);
+      example = 203;
+      default = null;
+      description = "SDR content brightness in nits applied via kscreenctl whenever HDR is enabled or switched. Null leaves KWin's saved value alone.";
     };
   };
 

@@ -103,9 +103,16 @@ hdr_disable() {
     fi
 }
 
+apply_sdr_brightness() {
+    if [[ -n "${HDR_SDR_BRIGHTNESS:-}" ]]; then
+        kscreenctl "$OUTPUT" set-sdr-brightness "$HDR_SDR_BRIGHTNESS"
+    fi
+}
+
 hdr_enable() {
     echo "$OUTPUT: Toggling HDR on"
     kscreenctl "$OUTPUT" set-hdr-and-wcg true
+    apply_sdr_brightness
 }
 
 output_supports_monitor_mode() {
@@ -187,6 +194,7 @@ reconcile_after_edid_hotplug() {
     fi
 
     sync_kwin_peak_brightness "$mode"
+    apply_sdr_brightness
 }
 
 hdr_set_mode() {

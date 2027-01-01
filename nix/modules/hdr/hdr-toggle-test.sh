@@ -71,8 +71,8 @@ EOF
 chmod +x "$TMP/bin/kscreenctl" "$TMP/bin/kscreen-doctor" "$TMP/bin/display-layout" "$TMP/bin/mo32u24-hdr-mode"
 export PATH="$TMP/bin:$PATH"
 
-# configure <defaultOutput> <defaultIcc> [monitorModeOutputs] [monitorDefaultMode]
-configure() { export DEFAULT_OUTPUT="$1" DEFAULT_ICC_PROFILE="$2" MONITOR_HDR_MODE_OUTPUTS="${3:-}" MONITOR_HDR_DEFAULT_MODE="${4:-}"; }
+# configure <defaultOutput> <defaultIcc> [monitorModeOutputs] [monitorDefaultMode] [sdrBrightness]
+configure() { export DEFAULT_OUTPUT="$1" DEFAULT_ICC_PROFILE="$2" MONITOR_HDR_MODE_OUTPUTS="${3:-}" MONITOR_HDR_DEFAULT_MODE="${4:-}" HDR_SDR_BRIGHTNESS="${5:-}"; }
 
 fixture() {
   printf '%s' "$1" >"$TMP/snap.json"
@@ -208,6 +208,14 @@ fixture "$NVIDIA_PRIMARY"; KSCREEN_PEAK_NITS=1037 run KDE 1000
 check "matching 1037 nits EDID leaves override cleared" 0 "" "!set-max-peak-brightness-override 1037"
 fixture "$NVIDIA_PRIMARY"; KSCREEN_PEAK_NITS=1037 run KDE 500
 check "stale 1037 nits peak in 500 mode applies 519 override" 0 "" "HDMI-A-1 set-max-peak-brightness-override 519"
+check "unset HDR_SDR_BRIGHTNESS skips set-sdr-brightness" 0 "" "!set-sdr-brightness"
+
+# Configured HDR_SDR_BRIGHTNESS applies on both enable and EDID mode switches.
+configure "" "" "eDP-1,HDMI-A-1" "500" "203"
+fixture "$INTEL_PRIMARY"; run KDE enable
+check "enable applies configured SDR brightness" 0 "" "eDP-1 set-sdr-brightness 203"
+fixture "$NVIDIA_PRIMARY"; run KDE 1000
+check "mode switch applies configured SDR brightness" 0 "" "HDMI-A-1 set-sdr-brightness 203"
 
 
 exit "$FAIL"
