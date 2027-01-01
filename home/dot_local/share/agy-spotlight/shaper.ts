@@ -11,6 +11,7 @@
 
 import { Database } from "bun:sqlite";
 import {
+	appendFileSync,
 	closeSync,
 	existsSync,
 	fstatSync,
@@ -99,6 +100,12 @@ async function load() {
 		thinking: () => options.cfgSpotlightThinking.get(settings),
 		enabled: () => options.cfgSpotlightExperimentEnabled.get(settings),
 		scorer: () => new scorer.RecordingScorer(client, options.cfgSpotlightThinking.get(settings)),
+		SCORE_FREE_SCORER: scorer.SCORE_FREE_SCORER,
+		/** Picks the results that stay whole or are cut without Spotlight, to compare the others with, as omp does. */
+		drawCoins: () => {
+			if (Math.random() < options.cfgSpotlightExperimentHoldout.get(settings)) return { holdout: true, scoreFree: false };
+			return { holdout: false, scoreFree: Math.random() < options.cfgSpotlightExperimentScoreFree.get(settings) };
+		},
 	};
 }
 
@@ -225,6 +232,21 @@ class Conversation {
 
 const conversations = new Map<string, Conversation>();
 
+/** Models often read what a cut hid of a file. To tell whether saying that they need not helps, half of such cuts do. */
+const LEAVE =
+	"\n[The hidden lines look irrelevant to the task. Read them only to edit them, or if something you need is missing.]";
+
+/** Notes for `spotlight-stats` what was done to a chat. The chat goes on without the note if it cannot be written. */
+function record(conversation: string, entry: Record<string, unknown>) {
+	try {
+		const folder = join(generated(conversation), "spotlight");
+		mkdirSync(folder, { recursive: true });
+		appendFileSync(join(folder, "shaped.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+	} catch (error) {
+		console.error(`agy-spotlight: cannot note what was shortened: ${error}`);
+	}
+}
+
 async function answer(asked: Request) {
 	const omp = await getOmp();
 	if (!omp.enabled()) return {};
@@ -257,6 +279,9 @@ async function answer(asked: Request) {
 		copy = whole;
 		return asked.copy;
 	};
+	const coins = omp.drawCoins();
+	const scorer = omp.scorer();
+	const started = performance.now();
 	const outcome = await omp.shapeResult(
 		{
 			tool,
@@ -269,22 +294,42 @@ async function answer(asked: Request) {
 			...(read && { path, read }),
 		},
 		context,
-		omp.scorer(),
+		coins.scoreFree ? omp.SCORE_FREE_SCORER : scorer,
 		chat.state,
 		{ save },
 		undefined,
-		false,
+		coins.holdout,
 		// omp compares this with estimates of its own.
 		{ text: asked.plain, tokens: omp.countTokens(asked.plain) },
 	);
-	if (outcome.capped || outcome.text === text) return {};
 	// A file is read again to be looked at again: with the lines it saw before hidden, the model asks once more.
-	if (read && outcome.steps.join() === "seen") return {};
+	const cut = !outcome.capped && outcome.text !== text && !(read && outcome.steps.join() === "seen");
+	const held = cut && coins.holdout;
 	const tokenizer = omp.tokenizer(chat.model);
+	const plainTokens = tokenizer.countTokens(asked.plain);
+	const told = Boolean(read) && cut && !held && Math.random() < 0.5;
+	const shown = told ? outcome.text + LEAVE : outcome.text;
+	const saved = cut ? plainTokens - tokenizer.countTokens(shown) : 0;
+	record(asked.conversation, {
+		step: asked.step,
+		tool,
+		steps: outcome.steps,
+		plainTokens,
+		saved,
+		...(held && { held }),
+		...(read && cut && !held && { told }),
+		...(coins.scoreFree && { scoreFree: true }),
+		ms: Math.round(performance.now() - started),
+		spotlight: scorer.usage,
+		// With the text a held-out cut would have left, this tells which lines a cut hides.
+		...(cut && { whole: text }),
+		...(held && { cut: outcome.text }),
+	});
+	if (!cut || held) return {};
 	return {
-		text: outcome.text,
+		text: shown,
 		copy,
-		saved: tokenizer.countTokens(asked.plain) - tokenizer.countTokens(outcome.text),
+		saved,
 		scores: outcome.lines?.scores ?? [],
 		why: (outcome.lines?.why ?? []).map((reason?: string) => reason ?? "-").join(""),
 		kept: (outcome.lines?.kept ?? []).filter(Boolean).length,
