@@ -813,10 +813,10 @@ def shaping_home():
     asked = home.path / "asked.json"
     (home.path / "bin/unsafe-omp").write_text(f"""#!{sys.executable}
 import json, os, socket, sys, threading
-assert os.environ["BUN_BE_BUN"] == "1" and sys.argv[1] == "run", sys.argv
+assert os.environ["BUN_BE_BUN"] == "1" and sys.argv[1:3] == ["run", "--install=fallback"], sys.argv
 def serve():
     server = socket.socket(socket.AF_UNIX)
-    server.bind(sys.argv[3])
+    server.bind(sys.argv[4])
     server.listen()
     pending = {{}}
     while True:
@@ -826,7 +826,9 @@ def serve():
             key = (got["conversation"], got["callId"])
             if got["ttsr"] == "pre":
                 open({str(asked)!r}, "w").write(json.dumps(got))
-                if "ArgumentParser" in got["text"]:
+                if "fail-ttsr" in got["text"]:
+                    reply = {{"error": "ttsr broken"}}
+                elif "ArgumentParser" in got["text"]:
                     reply = {{"block": True, "reason": "Use typer\\nTTSR matched rule: python-scripts-require-typer"}}
                 elif "cudaStreamCreate" in got["text"]:
                     pending[key] = "<system-reminder rule=\\"prefer-cccl-runtime\\">Use CCCL</system-reminder>"
@@ -840,8 +842,12 @@ def serve():
             client.close()
             continue
         if "edited" in got:
-            who = " by a subagent" if got["subagent"] else ""
-            wrong = {{"text": "LSP Diagnostics for " + got["edited"] + who}} if got["edited"] else {{}}
+            if got["edited"] == "/src/fail.rs":
+                wrong = {{"error": "diagnose.ts ended with 1"}}
+            else:
+                who = " by a subagent" if got["subagent"] else ""
+                created = " (created)" if got.get("created") else ""
+                wrong = {{"text": "LSP Diagnostics for " + got["edited"] + who + created}} if got["edited"] else {{}}
             client.sendall(json.dumps(wrong).encode())
             client.close()
             continue
@@ -1226,6 +1232,55 @@ def enforces_ttsr_rules():
         "PostToolUse", "run_command", {"CommandLine": "echo hi"}, 6, result="hi"
     )
     assert out == {} and got is None, (out, got)
+
+    # A PreToolUse TTSR failure note survives PostToolUse shortening on the same call.
+    long_output = "\n".join(f"line {n} of the output" for n in range(1, 201))
+    out, _ = run_hook("PreToolUse", "run_command", {"CommandLine": "fail-ttsr"}, 7)
+    assert out == {}, out
+    out, _ = run_hook(
+        "PostToolUse",
+        "run_command",
+        {"CommandLine": "fail-ttsr"},
+        7,
+        result=long_output,
+    )
+    assert "overwriteResult" in out, out
+    step7 = [
+        json.loads(p.read_text())
+        for p in sorted((artifacts / ".system_generated/spotlight").glob("7-*.json"))
+    ]
+    assert any(n["saved"] == "failed" and "ttsr" in n["title"] for n in step7), step7
+    assert any(n["saved"] == "~1.5K" for n in step7), step7
+
+    # failed-diagnose clears once diagnose succeeds, so a later failure warns again.
+    for step, path in (
+        (8, "/src/fail.rs"),
+        (9, "/src/fail.rs"),
+        (10, "/src/ok.rs"),
+        (11, "/src/fail.rs"),
+    ):
+        run_hook("PostToolUse", "edit_file", {"Path": path}, step, result="ok")
+    diag_warns = sorted(
+        int(p.name.split("-")[0])
+        for p in (artifacts / ".system_generated/spotlight").glob("*-diagnose-*.json")
+    )
+    assert diag_warns == [8, 11], diag_warns
+
+    # write_file announces newly created files even with Overwrite=True, and not existing ones.
+    existing = home.path / "existing.ts"
+    existing.write_text("old")
+    fresh = home.path / "fresh.ts"
+    for step, path, overwrite, want_created in (
+        (12, fresh, True, True),
+        (13, existing, True, False),
+    ):
+        args = {"Path": str(path), "Content": "x", "Overwrite": overwrite}
+        run_hook("PreToolUse", "write_file", args, step)
+        path.write_text("x")
+        out, _ = run_hook(
+            "PostToolUse", "write_file", args, step, result="Created file."
+        )
+        assert ("(created)" in out["overwriteResult"]) == want_created, (step, out)
     client.close()
 
 

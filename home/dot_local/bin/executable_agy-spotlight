@@ -212,7 +212,7 @@ def complain(call: dict, step: Path, what: str, error: Exception) -> None:
         "description": f"{error!r}. Opening the chat again may help. If not, an agent can fix the scripts in "
         "~/.local/share/agy-spotlight or ~/.local/bin/agy-spotlight.",
     }
-    note = notes / f"{step.name}-{call['toolCall']['id']}.json"
+    note = notes / f"{step.name}-{what}-{call['toolCall']['id']}.json"
     note.write_text(json.dumps(told))
 
 
@@ -241,6 +241,11 @@ def ttsr_payload(tool: dict) -> tuple[str, str | None, str] | None:
 def ttsr_marker(step: Path, call_id: str) -> Path:
     """Marks a tool call with a queued non-interrupting TTSR reminder so PostToolUse fetches it."""
     return step.parent.parent / "spotlight" / f"ttsr-pending-{call_id}"
+
+
+def created_marker(step: Path, call_id: str) -> Path:
+    """Marks a write_file call whose target did not exist yet during PreToolUse."""
+    return step.parent.parent / "spotlight" / f"created-{call_id}"
 
 
 def ttsr_pre(call: dict, step: Path) -> dict:
@@ -284,16 +289,21 @@ def ttsr_post(call: dict, failed: bool) -> str | None:
     return reply.get("text")
 
 
-def diagnose(call: dict) -> str | None:
+def diagnose(call: dict, created: bool = False) -> str | None:
     """What language servers find newly wrong in the files of a chat, right after an edit or later."""
     tool = call["toolCall"]
+    args = tool.get("args") or {}
     edits = tool["name"] in ("edit_file", "write_file")
     request = {
         "conversation": call["conversationId"],
-        "edited": (tool.get("args") or {}).get("Path") if edits else None,
+        "edited": args.get("Path") if edits else None,
         "tool": tool["name"],
         "subagent": call["conversationId"] != call["rootConversationId"],
     }
+    if tool["name"] == "write_file" and (
+        created or (not args.get("Overwrite") and not args.get("Append"))
+    ):
+        request["created"] = True
     return shape(request).get("text")
 
 
@@ -308,12 +318,23 @@ def main() -> None:
             steps = Path(call["artifactDirectoryPath"]) / ".system_generated" / "steps"
             step = steps / str(call["stepIdx"])
             failed = step.parent.parent / "spotlight"
+            tool = call["toolCall"]
+            path = (tool.get("args") or {}).get("Path")
             try:
                 out = ttsr_pre(call, step)
                 (failed / "failed-ttsr").unlink(missing_ok=True)
             except FAILURES as error:
                 complain(call, step, "ttsr", error)
                 traceback.print_exc()
+            if (
+                out.get("decision") != "deny"
+                and tool["name"] == "write_file"
+                and path
+                and not Path(path).exists()
+            ):
+                mark = created_marker(step, tool["id"])
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.touch()
         print(json.dumps(out))
         return
     result = whole = call.get("result") or ""
@@ -324,6 +345,10 @@ def main() -> None:
         pending_ttsr = marker.exists()
         if pending_ttsr:
             marker.unlink(missing_ok=True)
+        cmark = created_marker(step, call["toolCall"]["id"])
+        was_created = cmark.exists()
+        if was_created:
+            cmark.unlink(missing_ok=True)
         if call.get("error"):
             if pending_ttsr:
                 try:
@@ -340,8 +365,9 @@ def main() -> None:
                 complain(call, step, "shorten", error)
                 traceback.print_exc()
             try:
-                if wrong := diagnose(call):
+                if wrong := diagnose(call, created=was_created):
                     result += f"\n\n{wrong}"
+                (failed / "failed-diagnose").unlink(missing_ok=True)
             except FAILURES as error:
                 complain(call, step, "diagnose", error)
                 traceback.print_exc()
@@ -349,6 +375,7 @@ def main() -> None:
                 try:
                     if reminder := ttsr_post(call, failed=False):
                         result += f"\n\n{reminder}"
+                    (failed / "failed-ttsr").unlink(missing_ok=True)
                 except FAILURES as error:
                     complain(call, step, "ttsr", error)
                     traceback.print_exc()

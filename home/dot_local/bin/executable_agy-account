@@ -473,7 +473,7 @@ class Proxy:
             self.spotlight.unlink(missing_ok=True)
             # It ends with its stdin, however this process ends.
             self.shaper = subprocess.Popen(
-                [omp, "run", str(SHAPER), str(self.spotlight)],
+                [omp, "run", "--install=fallback", str(SHAPER), str(self.spotlight)],
                 env={**os.environ, "BUN_BE_BUN": "1"},
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

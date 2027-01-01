@@ -103,6 +103,11 @@ async function load() {
 }
 
 let loading: ReturnType<typeof load> | undefined;
+const getOmp = () =>
+	(loading ??= load().catch((error) => {
+		loading = undefined;
+		throw error;
+	}));
 
 async function loadTtsr() {
 	const version = ompVersion();
@@ -141,6 +146,11 @@ async function loadTtsr() {
 }
 
 let loadingTtsr: ReturnType<typeof loadTtsr> | undefined;
+const getTtsr = () =>
+	(loadingTtsr ??= loadTtsr().catch((error) => {
+		loadingTtsr = undefined;
+		throw error;
+	}));
 
 const TTSR_TAG = /<system-(?:interrupt|reminder) reason="rule_violation" rule="([^"]+)"/g;
 
@@ -216,8 +226,7 @@ class Conversation {
 const conversations = new Map<string, Conversation>();
 
 async function answer(asked: Request) {
-	loading ??= load();
-	const omp = await loading;
+	const omp = await getOmp();
 	if (!omp.enabled()) return {};
 	// The sandboxed agent can reach the socket too, so it names a conversation and not a file.
 	if (!/^[\w-]+$/.test(asked.conversation)) throw new Error("not a conversation");
@@ -470,8 +479,7 @@ async function check({ check: conversation }: { check: string }) {
 
 /** Cuts a stored chat down to `target` tokens in place, as omp's `spotlight` compaction does. */
 async function trim({ conversation, target, query }: { conversation: string; target: number; query?: string }) {
-	loading ??= load();
-	const omp = await loading;
+	const omp = await getOmp();
 	const db = open(conversation, { readwrite: true });
 	try {
 		const { rows, entries, steps } = stored(db);
@@ -571,10 +579,23 @@ let checker: Bun.Subprocess<"pipe", "pipe", "inherit"> | undefined;
 /** Starts diagnose.ts. `omp` is where the sandbox is, if this machine has one, which need not let it read the file. */
 function startChecker(version: string) {
 	const script = readFileSync(join(import.meta.dir, "diagnose.ts"), "utf8");
-	const child = Bun.spawn(["omp", "-e", script, version], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+	// `-e` resolves from `<cwd>/[eval]`, where a project's `node_modules` disables Bun's default auto-install.
+	const child = Bun.spawn(["omp", "--install=fallback", "-e", script, version], {
+		stdin: "pipe",
+		stdout: "pipe",
+		stderr: "inherit",
+	});
 	void (async () => {
-		for await (const line of createInterface({ input: Readable.fromWeb(child.stdout as any) })) {
-			const { id, done, result, error } = JSON.parse(line);
+		const stdout = child.stdout as unknown as Parameters<typeof Readable.fromWeb>[0];
+		for await (const line of createInterface({ input: Readable.fromWeb(stdout) })) {
+			let msg: { id: number; done?: boolean; result?: Found; error?: string };
+			try {
+				msg = JSON.parse(line);
+			} catch {
+				console.error(`agy-spotlight: ignoring non-JSON from diagnose.ts: ${line}`);
+				continue;
+			}
+			const { id, done, result, error } = msg;
 			const edit = waiting.get(id);
 			if (!edit) continue;
 			// Of a file that was edited again meanwhile, nothing found before holds.
@@ -590,29 +611,35 @@ function startChecker(version: string) {
 }
 
 /** Has diagnose.ts look at a file a conversation just edited, and starts it first if need be. */
-async function inspect(chat: Told, path: string, tool: string) {
+async function inspect(chat: Told, path: string, tool: string, created = false) {
 	const id = waiting.size + 1;
 	const { promise, resolve } = Promise.withResolvers<string | undefined>();
 	waiting.set(id, { chat, path, done: resolve });
 	chat.edits.set(path, id);
 	chat.found.delete(path);
-	loading ??= load();
-	const omp = await loading;
+	const omp = await getOmp();
 	chat.ledger ??= new omp.DiagnosticsLedger() as NonNullable<Told["ledger"]>;
 	checker ??= startChecker(omp.version);
-	checker.stdin.write(`${JSON.stringify({ id, path, tool })}\n`);
+	checker.stdin.write(`${JSON.stringify({ id, path, tool, created })}\n`);
 	checker.stdin.flush();
 	const error = await promise;
 	if (error) throw new Error(error);
 }
 
 /** What is newly wrong in the files a conversation edited, the one it just edited included. */
-async function diagnose(asked: { conversation: string; edited: string | null; tool: string; subagent: boolean }) {
+async function diagnose(asked: {
+	conversation: string;
+	edited: string | null;
+	tool: string;
+	subagent: boolean;
+	created?: boolean;
+}) {
 	const { conversation, edited } = asked;
 	const chat = told.get(conversation) ?? { found: new Map(), edits: new Map() };
-	if (edited && !relative(process.cwd(), edited).startsWith("..")) {
+	const rel = edited ? relative(process.cwd(), edited) : "";
+	if (edited && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel)) {
 		told.set(conversation, chat);
-		const inspected = inspect(chat, edited, asked.tool);
+		const inspected = inspect(chat, edited, asked.tool, Boolean(asked.created));
 		inspected.catch((error) => console.error(`agy-spotlight: ${error}`));
 		// The first one starts a server, which takes longer: what it finds goes with a later result.
 		await Promise.race([inspected, Bun.sleep(3000)]);
@@ -661,7 +688,7 @@ function withinWorkspace(candidate: string | null | undefined): string {
 	if (!candidate) return root;
 	const resolved = resolve(candidate);
 	const rel = relative(root, resolved);
-	return rel && (rel.startsWith("..") || isAbsolute(rel)) ? root : resolved;
+	return rel && (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) ? root : resolved;
 }
 
 function pathCandidates(rawPath: string | null | undefined, cwd: string): string[] | undefined {
@@ -690,8 +717,7 @@ function ttsrChat(conversation: string, cwd?: string | null): Promise<TtsrChat> 
 	const existing = ttsrChats.get(conversation);
 	if (existing) return existing;
 	const created = (async (): Promise<TtsrChat> => {
-		loadingTtsr ??= loadTtsr();
-		const mod = await loadingTtsr;
+		const mod = await getTtsr();
 		const safeCwd = withinWorkspace(cwd);
 		const settings = await mod.Settings.init({ cwd: safeCwd });
 		mod.initializeWithSettings(settings);
@@ -737,7 +763,7 @@ async function ttsr(asked: TtsrRequest) {
 		const rules = chat.pending.get(asked.callId);
 		chat.pending.delete(asked.callId);
 		if (!rules?.length || asked.failed) return {};
-		const mod = await (loadingTtsr ??= loadTtsr());
+		const mod = await getTtsr();
 		const reminder = rules
 			.map((rule: any) =>
 				mod.prompt.render(mod.reminderTemplate, {
@@ -790,7 +816,7 @@ async function ttsr(asked: TtsrRequest) {
 		return { pending: true };
 	}
 
-	const mod = await (loadingTtsr ??= loadTtsr());
+	const mod = await getTtsr();
 	const rendered = matches
 		.map((rule) =>
 			mod.prompt.render(mod.interruptTemplate, {

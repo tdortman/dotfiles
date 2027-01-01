@@ -54,6 +54,7 @@
       { "path": "~/.pi/agent/ayu/checkpoints/sessions", "access": "write", "comment": "global_package" },
       { "path": "~/.pki/nssdb/key4.db", "access": "read_write", "comment": "global_package" },
       { "path": "~/checkouts", "access": "write", "comment": "global_package" },
+      { "path": "~/dotfiles/home/dot_local/share/agy-spotlight/diagnose.ts", "access": "read", "comment": "global_package" },
       { "path": "~/dotfiles/home/dot_omp", "access": "read_write", "comment": "global_package" }
     ],
     "deny": []

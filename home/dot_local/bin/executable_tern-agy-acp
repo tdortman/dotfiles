@@ -98,14 +98,17 @@ def emit(session_id, update):
 
 
 def shortened(session_id, call, hook="spotlight"):
-    # The file with what a hook, agy-spotlight or agy-shell-changes, says of a result, named by step and call id.
-    for path in glob.glob(
-        os.path.join(brain, session_id, ".system_generated", hook, call + ".json")
+    # The files with what a hook, agy-spotlight or agy-shell-changes, says of a result, named by step and call id.
+    found = []
+    for path in sorted(
+        glob.glob(
+            os.path.join(brain, session_id, ".system_generated", hook, call + ".json")
+        )
     ):
         if path not in noted:
             noted.add(path)
-            return path
-    return None
+            found.append(path)
+    return found
 
 
 def edits(session_id, call, path):
@@ -870,7 +873,8 @@ def normalize(line):
         settle(
             session_id
         )  # a chat that is opened again tells its turns apart by their prompts
-    note = changes_made = None
+    notes: list[str] = []
+    changes_made: list[str] = []
     if kind == "user_message_chunk":
         place(session_id, kind, update)
     if kind == "agent_message_chunk":
@@ -882,9 +886,8 @@ def normalize(line):
         call = update.get("toolCallId")
         if isinstance(session_id, str) and isinstance(call, str):
             named = "*-" + glob.escape(call)
-            if update.get("status") == "completed":
-                note = shortened(session_id, named)
             if update.get("status") in ("completed", "failed"):
+                notes = shortened(session_id, named)
                 changes_made = shortened(session_id, named, "shell-changes")
         restored = restore(session_id, update)
         changed = normalize_update(session_id, update)
@@ -906,10 +909,10 @@ def normalize(line):
         fail(update)
     if changed is not None:
         out += json.dumps(message).encode() + b"\n" if changed else line
-    if note:
+    for note in notes:
         out += star(shown_in, call, note)
-    if changes_made:
-        out += edits(session_id, call, changes_made)
+    for change in changes_made:
+        out += edits(session_id, call, change)
     if kind in ("tool_call", "tool_call_update") and update.get("status") in (
         "completed",
         "failed",
@@ -1201,12 +1204,10 @@ def replay(child, line):
             emit(session_id, update)
             fail(update)
             named = "{}-*".format(row.get("step_index"))
-            note = shortened(session_id, named)
-            if note:
+            for note in shortened(session_id, named):
                 sys.stdout.buffer.write(star(session_id, call_id, note))
-            changes_made = shortened(session_id, named, "shell-changes")
-            if changes_made:
-                sys.stdout.buffer.write(edits(session_id, call_id, changes_made))
+            for change in shortened(session_id, named, "shell-changes"):
+                sys.stdout.buffer.write(edits(session_id, call_id, change))
     if status == "CANCELED":
         child["stop"] = "cancelled"
 
