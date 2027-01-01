@@ -25,6 +25,7 @@ assert lib.assertMsg (failedHostAssertions == [ ]) (
 lib.foldr builtins.seq emptyFile [
   pkgs.btop.name
   pkgs.custom.rea.drvPath
+  pkgs.libmediainfo.name
   pkgs.omp.installPhase
   pkgs.python314.doc.name
   pkgs.sccache.name
