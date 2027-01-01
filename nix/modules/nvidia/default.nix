@@ -127,7 +127,7 @@ in
         assertions = [
           {
             assertion = cfg.driver.package.version == "620.85.02";
-            message = "NVIDIA driver updated to ${cfg.driver.package.version}; check if upstream PRs #1395 and #1505 in nix/modules/nvidia/default.nix can be dropped";
+            message = "NVIDIA driver updated to ${cfg.driver.package.version}; check if upstream PRs #1395 and #1505 and the inactive-sink FRL patch in nix/modules/nvidia/default.nix can be dropped";
           }
         ];
 
@@ -164,6 +164,15 @@ in
                   name = "nvidia-modeset-frl-lost-link-retrain.patch";
                   url = "https://github.com/NVIDIA/open-gpu-kernel-modules/commit/1b44dad507dc506a57be67f70f5c1e2793bc5d04.patch";
                 })
+
+                # PR #1505 only retains FRL caps after a prior successful probe
+                # with an unchanged EDID. When a multi-input monitor boots (or
+                # changes HDR EDID) on another input, the inactive HDMI port has
+                # SCDC inactive (Sink_Version=0), so physical assessment fails
+                # and locks the connector to 600 MHz TMDS. Fall back to
+                # EDID-declared FRL caps under frl_caps_retention until modeset
+                # trains the link for real.
+                ./nvidia-modeset-frl-inactive-sink-edid-caps.patch
 
                 # The driver forces the kernel's suspend VT switch, so fbcon on
                 # the Intel console relights every screen while the hibernation

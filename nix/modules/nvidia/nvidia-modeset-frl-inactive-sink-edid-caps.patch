@@ -1,0 +1,83 @@
+--- a/src/nvidia-modeset/src/nvkms-hdmi.c
++++ b/src/nvidia-modeset/src/nvkms-hdmi.c
+@@ -2293,6 +2293,9 @@
+     return TRUE;
+ }
+ 
++static NvBool HdmiReadScdc(const NVDpyEvoRec *pDpyEvo, NvU8 offset,
++                           NvU8 *pData);
++
+ /*
+  * Call the HDMI library to "assess" the link.  This basically does link
+  * training to see what the maximum lane configuration is.  We do this when the
+@@ -2333,6 +2336,36 @@
+     nvAssert(displayId != 0);
+     nvAssert(pDpyEvo->parsedEdid.valid);
+ 
++    /*
++     * On a multi-input monitor switched to another input (e.g. DisplayPort),
++     * the inactive HDMI port keeps HPD asserted and serves its EDID, but SCDC
++     * is inactive (reads as 0 or NACKs).  Skipping physical training on an
++     * inactive SCDC avoids burning seconds of link-training timeouts and lets
++     * EDID-declared FRL caps populate the mode list until modeset trains the
++     * link for real.
++     */
++    if (nvkms_frl_caps_retention() &&
++        bPerformLinkTrainingToAssess &&
++        !bIsDisplayActive &&
++        pDpyEvo->parsedEdid.info.hdmiForumInfo.scdc_present) {
++        NvU8 sinkVersion = 0;
++
++        if (!HdmiReadScdc(pDpyEvo,
++                          NV0073_CTRL_CMD_SPECIFIC_GET_HDMI_SCDC_DATA_OFFSET_SINK_VERSION,
++                          &sinkVersion) ||
++            (sinkVersion == 0)) {
++            if ((pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate != HDMI_FRL_DATA_RATE_NONE) ||
++                nvDpyFrlRestoreLastGoodCaps(pDpyEvo, "sink SCDC inactive")) {
++                return TRUE;
++            }
++            nvEvoLogDisp(pDispEvo, EVO_LOG_INFO,
++                         "HDMI FRL: sink SCDC inactive on display 0x%08x "
++                         "(sink_version=0x%02x); using EDID-declared FRL caps",
++                         displayId, sinkVersion);
++            bPerformLinkTrainingToAssess = NV_FALSE;
++        }
++    }
++
+     ret = NvHdmi_AssessLinkCapabilities2(pDevEvo->hdmiLib.handle,
+                                          pDispEvo->displayOwner,
+                                          displayId,
+@@ -2355,6 +2388,33 @@
+         return FALSE;
+     }
+ 
++    if ((pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate == HDMI_FRL_DATA_RATE_NONE) &&
++        bPerformLinkTrainingToAssess &&
++        !bIsDisplayActive &&
++        nvkms_frl_caps_retention()) {
++        if (nvDpyFrlRestoreLastGoodCaps(pDpyEvo, "link assessment failed")) {
++            return TRUE;
++        }
++
++        ret = NvHdmi_AssessLinkCapabilities2(pDevEvo->hdmiLib.handle,
++                                             pDispEvo->displayOwner,
++                                             displayId,
++                                             &pDpyEvo->parsedEdid.info,
++                                             NV_FALSE /* bPerformLinkTrainingToAssess */,
++                                             bIsDisplayActive,
++                                             currFRLRate,
++                                             &pDpyEvo->hdmi.srcCaps,
++                                             &pDpyEvo->hdmi.sinkCaps);
++        if ((ret == NVHDMIPKT_SUCCESS) &&
++            (pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate != HDMI_FRL_DATA_RATE_NONE)) {
++            nvEvoLogDisp(pDispEvo, EVO_LOG_WARN,
++                         "HDMI FRL: link assessment failed on inactive display "
++                         "0x%08x; using EDID-declared FRL caps "
++                         "(sink_max_rate=%u)",
++                         displayId, pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate);
++        }
++    }
++
+     return pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate != HDMI_FRL_DATA_RATE_NONE;
+ }
+ 
