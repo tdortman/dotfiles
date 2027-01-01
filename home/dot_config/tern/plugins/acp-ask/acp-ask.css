@@ -7,7 +7,7 @@
  * folding into a summary as omp's do. The selectors spell out the whole path
  * to outrank Tern's own rules for the same parts.
  */
-.sf-col[data-role='omp.dock.dialog']:has([data-role='omp.ask.field']) {
+.sf-col[data-role='omp.dock.dialog']:has(> .sf-col[data-role='omp.overlay.ask'] [data-role='omp.ask.field']) {
 	background:
 		linear-gradient(rgb(from var(--accent) r g b/5%), rgb(from var(--accent) r g b/5%)),
 		var(--tv-bg, var(--bg));
