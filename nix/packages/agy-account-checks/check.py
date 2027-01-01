@@ -2,7 +2,8 @@
 
 Usage: check.py AGY_ACCOUNT...
 
-AGY_ACCOUNT is the command that runs agy-account, and `$HOOK` the script agy-spotlight. Each check gets a home of its own.
+AGY_ACCOUNT is the command that runs agy-account, `$HOOK` the script agy-spotlight, and `$STATS`
+spotlight-stats. Each check gets a home of its own.
 """
 
 import base64
@@ -13,6 +14,7 @@ import http.server
 import json
 import os
 import queue
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1284,6 +1286,134 @@ def enforces_ttsr_rules():
     client.close()
 
 
+def counts_what_spotlight_saved():
+    """A cut is billed until the next compaction, what came back counts against it, and a fork repeats nothing."""
+    home = Home()
+    shown, hidden = (
+        "\n".join(f"{what} line {i} of what make printed" for i in range(10))
+        for what in ("shown", "hidden")
+    )
+    # What a background command printed comes in a message. That its shown lines come again is no fetch.
+    started = "Tool is running as a background task with task id: background/task-2"
+    for chat, first, second in (
+        ("quiet", shown, "nothing else to see here"),
+        ("fetches", shown, hidden),
+        ("background", started, shown),
+    ):
+        folder = (
+            home.path / ".gemini/antigravity-cli/brain" / chat / ".system_generated"
+        )
+        (folder / "logs").mkdir(parents=True)
+        (folder / "spotlight").mkdir()
+        log = []
+        # Each call reads 100K cached tokens until the chat is compacted before the fourth.
+        for step, cached, result in (
+            (1, 100_000, first),
+            (3, 100_000, second),
+            (5, 100_000, "done"),
+            (7, 10_000, "done"),
+            (9, 10_000, "done"),
+        ):
+            at = f"2026-12-30T10:{step:02}:00Z"
+            call = {"name": "run_command", "args": {"CommandLine": "make"}}
+            log += [
+                {"step_index": step, "type": "PLANNER_RESPONSE", "created_at": at}
+                | {"model": "gemini-4-neon-high", "tool_calls": [call]}
+                | {
+                    "input_tokens": 10_000,
+                    "cache_read_tokens": cached,
+                    "output_tokens": 0,
+                },
+                {
+                    "step_index": step + 1,
+                    "type": "GENERIC",
+                    "created_at": at,
+                    "content": result,
+                },
+            ]
+            if result == started:
+                message = f"Task background/task-2 finished:\n{shown}"
+                log.append(
+                    {
+                        "step_index": step + 1,
+                        "type": "SYSTEM_MESSAGE",
+                        "created_at": at,
+                        "content": message,
+                    }
+                )
+        (folder / "logs/transcript_full.jsonl").write_text(
+            "\n".join(map(json.dumps, log))
+        )
+        cut = {
+            "step": 2,
+            "plainTokens": 2_000_000,
+            "saved": 1_000_000,
+            "whole": f"{shown}\n{hidden}",
+            "told": chat == "fetches",
+        }
+        (folder / "spotlight/shaped.jsonl").write_text(json.dumps(cut))
+
+    sessions = home.path / ".omp/agent/sessions/-src"
+    sessions.mkdir(parents=True)
+    shaped = {"plainTokens": 4_000_000, "savedTokens": 2_000_000}
+    entries = [{"type": "custom", "customType": "spotlight:session", "data": {}}]
+    for turn in range(3):
+        usage = {"input": 0, "cacheRead": 100_000, "cacheWrite": 10_000}
+        usage["cost"] = {"cacheRead": 0.05, "cacheWrite": 0.05, "total": 0.1}
+        result = {"role": "toolResult", "toolName": "bash", "content": "done"}
+        if not turn:
+            result["details"] = {"spotlight": shaped}
+        entries += [
+            {
+                "type": "message",
+                "message": {"role": "assistant", "content": [], "usage": usage}
+                | {"model": "claude-opus-5-6"},
+            },
+            {"type": "message", "message": result},
+        ]
+    for i, entry in enumerate(entries):
+        entry |= {"id": str(i), "timestamp": f"2026-12-30T10:{i:02}:00Z"}
+    for name in ("2026-12-30_first", "2026-12-31_fork"):
+        (sessions / f"{name}.jsonl").write_text("\n".join(map(json.dumps, entries)))
+    with sqlite3.connect(home.path / ".omp/agent/agent.db") as db:
+        db.execute(
+            "create table usage_history (provider, label, used_fraction, recorded_at)"
+        )
+
+    ran = subprocess.run(
+        [sys.executable, os.environ["STATS"]],
+        env=home.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    rows = {
+        tuple(line.split()[:2]): line.split()
+        for line in ran.stdout.splitlines()
+        if line
+    }
+    # $3 when it enters and $0.15 for the call after that, in each chat. Fetching costs the call that does it.
+    assert rows["agy", "run_command"][2:] == ["3", "50%", "$9.45", "33%"], ran.stdout
+    agy = next(
+        row for key, row in rows.items() if key[0] == "agy" and key[1].startswith("$")
+    )
+    assert agy[2:4] == ["$9.45", "$9.40"], ran.stdout
+    # The one that is told to leave what was hidden fetches it, the other two do not.
+    assert (
+        "agy reads, told to leave it        1        1           100%" in ran.stdout
+    ), ran.stdout
+    assert (
+        "agy reads, no note                 2        2             0%" in ran.stdout
+    ), ran.stdout
+    # $5 when written to the cache and $0.50 for the call after that, for 1.57 tokens to each that omp counts.
+    assert rows["omp", "bash"][2:5] == ["1", "50%", "$17.27"], ran.stdout
+    omp = next(
+        row for key, row in rows.items() if key[0] == "omp" and key[1].startswith("$")
+    )
+    assert omp[1] == "$0.30", ran.stdout
+
+
 for check in (
     rotates_when_an_account_runs_out,
     has_subagents_go_on_after_a_switch,
@@ -1303,6 +1433,7 @@ for check in (
     refreshes_quota_and_leaves_an_empty_account,
     opens_a_usage_dialog_in_tern,
     shortens_long_tool_output,
+    counts_what_spotlight_saved,
     enforces_ttsr_rules,
     trims_a_long_chat_across_accounts,
     warns_when_agy_stores_chats_differently,

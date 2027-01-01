@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""What Stencil Spotlight saved in omp and `agy`, from the logs both keep of every chat.
+
+Each token a cut removes is priced as the model would have been billed for it: once when it enters the chat, then at
+the cached rate for every later call until the chat is next compacted. Off that goes what the model fetched again: of
+the lines a cut hid and the chat had not shown before, those that come back in the results of the next calls, and
+those calls' share of the bill. Some results that would be cut are left whole at random, which tells how much of that
+the model fetches anyway.
+"""
+
+import json
+import random
+import re
+import sqlite3
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime
+from itertools import accumulate
+from pathlib import Path
+
+OMP = Path.home() / ".omp/agent"
+AGY = Path.home() / ".gemini/antigravity-cli/brain"
+# The first cut in agy. Its chats from before count only from their first cut on.
+AGY_SINCE = "2026-12-23T10:51"
+
+# USD per million tokens: input, cached input, output. https://ai.google.dev/gemini-api/docs/pricing
+PRICES = {
+    "carbon": (4.0, 0.2, 20.0),
+    "neon": (3.0, 0.15, 15.0),
+    "hydrogen": (2.0, 0.1, 10.0),
+    "helium": (1.5, 0.075, 7.5),
+    # Google lists no price for the worker of an Orchestrator: taken as Helium, its smallest Gemini 4.
+    "flash-worker": (1.5, 0.075, 7.5),
+}
+# From then on Google bills what it puts in its cache at 1.25 times the input rate.
+CACHE_WRITES = "2027-01-12T08:00"
+
+# The share of a tool's output that omp's own summaries and minimizer removed from 2026-11-01 until Spotlight, which
+# turns them off, took over on 2026-12-23.
+NORMAL_OMP = {"bash": 0.070, "read": 0.080}
+
+# How often agy's next call still found the chat in Google's cache, by the seconds since the last one (22,942 calls,
+# 2026-12-23 to 2027-01-01).
+STILL_CACHED = ((300, 0.99), (900, 0.81), (3600, 0.71), (10800, 0.46), (1e12, 0.06))
+# agy summarizes a chat itself at this many tokens, by when agy-account set that limit.
+AGY_COMPACTS = (("2026-12-23", 500_000), ("2027-01-02", 300_000))
+
+# A call with under this share of the context of the last one follows a compaction, as in `omp stats`.
+COMPACTED = 0.6
+# Results before a cut in which its hidden lines count as seen, and calls after it in which they count as fetched.
+SEEN_IN, FETCHED_IN = 90, 8
+# Shorter lines, such as a brace, come back by chance.
+LINE = 20
+# omp counts a tool's output with OpenAI's tokenizer, whatever the model. By model: the tokens billed for each one it
+# counts, and the characters in a billed token, from how much chats grew with a tool's output until 2027-01-01.
+BILLED = {"claude": (1.57, 2.0), "gemini": (1.15, 2.7)}
+OTHERS_BILLED = (1.0, 3.1)
+# With fewer results left whole, chance decides what they say.
+ENOUGH_HELD = 30
+
+
+@dataclass
+class Call:
+    at: str
+    context: int
+    cost: float
+    read: float
+    write: float
+    step: int = 0
+    tools: int = 0
+
+
+@dataclass
+class Result:
+    """What a tool gave. `arm`: kept, ranked (cut by Spotlight's ranking), rules (cut without it), held (left whole)."""
+
+    call: int
+    tool: str
+    text: str
+    plain: float = 0
+    saved: float = 0
+    # Characters in a token, as the model bills them.
+    chars: float = OTHERS_BILLED[1]
+    arm: str = "kept"
+    whole: str | None = None
+    cut: str | None = None
+    # Whether a cut file read said that what it hides can be left, which half of them do.
+    told: bool | None = None
+
+
+@dataclass
+class Chat:
+    calls: list[Call] = field(default_factory=list)
+    results: list[Result] = field(default_factory=list)
+    bill: float = 0
+    trims: list[int] = field(default_factory=list)
+    waited: float = 0
+    requests: int = 0
+    failed: int = 0
+    charged: float = 0
+
+
+@dataclass
+class Cut:
+    tool: str
+    arm: str
+    tokens: float
+    usd: float
+    # None if the text it hid is gone.
+    back: float | None
+    fetched: bool = False
+    told: bool | None = None
+
+
+def entries(path: Path):
+    with path.open(errors="replace") as file:
+        for line in file:
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue  # cut off where the chat is being written
+
+
+def seconds(at: str) -> float:
+    return datetime.fromisoformat(at).timestamp()
+
+
+def billed(model: str) -> tuple[float, float]:
+    return next((b for name, b in BILLED.items() if name in model), OTHERS_BILLED)
+
+
+def said(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "\n".join(
+        b.get("text", "") for b in content or [] if b.get("type") == "text"
+    )
+
+
+def spill(session: Path, url: str) -> str | None:
+    """The text behind a `local://N.log` of a session or, for a subagent, of the sessions above it."""
+    name = url.removeprefix("local://")
+    if "/" in name:
+        return None
+    for folder in (session.with_suffix(""), *session.parents):
+        if folder == OMP / "sessions":
+            return None
+        if (path := folder / "local" / name).is_file():
+            return path.read_text(errors="replace")
+    return None
+
+
+def omp_chats():
+    """omp's sessions with Spotlight on. A forked session repeats its parent's entries, which count once."""
+    seen: set[str] = set()
+    marked = [
+        p
+        for p in (OMP / "sessions").rglob("*.jsonl")
+        if b'"spotlight:session"' in p.read_bytes()
+    ]
+    # A session's file is named after when it began.
+    for path in sorted(marked, key=lambda p: p.name):
+        chat, on, model = Chat(), False, ""
+        for e in entries(path):
+            if e.get("customType") in ("spotlight:session", "spotlight:assignment"):
+                on = True
+            message = e.get("message") or {}
+            usage = (message if e.get("type") == "message" else e).get("usage") or {}
+            cost = usage.get("cost") or {}
+            key = f"{e.get('id')} {e.get('timestamp')}"
+            new = key not in seen
+            seen.add(key)
+            if not on:
+                continue
+            if new:
+                chat.bill += cost.get("total") or 0
+            if e.get("customType") == "spotlight:shape" and new:
+                used = e["data"].get("spotlight") or {}
+                chat.requests += used.get("calls", 0)
+                chat.failed += used.get("failures", 0)
+                chat.charged += used.get("costUsd", 0)
+                # Longer ones span a suspended laptop: a request is given up after 5 s.
+                chat.waited += min(e["data"].get("ms", 0), 60_000) / 1000
+            if message.get("role") == "assistant":
+                fresh, cached, written = (
+                    usage.get(k) or 0 for k in ("input", "cacheRead", "cacheWrite")
+                )
+                if context := fresh + cached + written:
+                    model = message.get("model") or ""
+                    rate = (cost.get("input") or 0) / fresh if fresh else 0
+                    chat.calls.append(
+                        Call(
+                            e["timestamp"],
+                            context,
+                            cost.get("total") or 0,
+                            (cost.get("cacheRead") or 0) / cached if cached else rate,
+                            (cost.get("cacheWrite") or 0) / written
+                            if written
+                            else rate,
+                            tools=sum(
+                                b.get("type") == "toolCall"
+                                for b in message.get("content") or []
+                            ),
+                        )
+                    )
+            elif message.get("role") == "toolResult":
+                result = Result(
+                    len(chat.calls) - 1,
+                    message.get("toolName") or "",
+                    said(message.get("content")),
+                )
+                chat.results.append(result)
+                shaped = (message.get("details") or {}).get("spotlight")
+                if not shaped or not new:
+                    continue
+                factor, result.chars = billed(model)
+                plain = shaped.get("plainTokens") or shaped.get("inTokens") or 0
+                result.plain = plain * factor
+                result.saved = (shaped.get("savedTokens") or 0) * factor
+                if not result.saved:
+                    continue
+                original = shaped.get("original") or {}
+                result.arm = (
+                    "held"
+                    if shaped.get("holdout")
+                    else "rules"
+                    if shaped.get("scoreFree")
+                    else "ranked"
+                )
+                result.whole = spill(path, original.get("url") or "")
+                if result.arm == "held":
+                    result.cut = spill(path, original.get("shapedUrl") or "")
+        yield chat
+
+
+def price(model: str, at: str) -> tuple[float, float, float]:
+    for name, (fresh, cached, output) in PRICES.items():
+        if name in model:
+            write = fresh * 1.25 if at >= CACHE_WRITES else fresh
+            return write / 1e6, cached / 1e6, output / 1e6
+    raise SystemExit(
+        f"spotlight-stats: no price for agy's model {model!r}: add it to PRICES"
+    )
+
+
+def hidden_text(folder: Path, step: int, e: dict, call: dict) -> str | None:
+    """The whole text of a cut from before the shaper noted it, if it is still on disk."""
+    for name in ("spotlight.txt", "output.txt"):
+        if (path := folder / "steps" / str(step) / name).is_file():
+            return path.read_text(errors="replace")
+    args = call.get("args") or {}
+    path = Path(args.get("Path") or "/")
+    try:
+        if call["name"] != "read_file" or path.stat().st_mtime > seconds(
+            e["created_at"]
+        ):
+            return None
+        lines = path.read_text(errors="replace").split("\n")
+    except OSError:
+        return None
+    return "\n".join(
+        lines[(args.get("StartLine") or 1) - 1 : args.get("EndLine") or None]
+    )
+
+
+def agy_chats():
+    for log in sorted(AGY.glob("*/.system_generated/logs/transcript_full.jsonl")):
+        folder = log.parents[1]
+        notes: dict[int, dict] = {}
+        for path in (folder / "spotlight").glob("*-call_*.json"):
+            count = re.fullmatch(
+                r"~([\d.]+)(K?)", json.loads(path.read_text())["saved"]
+            )
+            if count:
+                step = int(path.name.split("-")[0])
+                notes[step] = {
+                    "saved": float(count[1]) * (1000 if count[2] else 1),
+                    "steps": [],
+                }
+        if (path := folder / "spotlight/shaped.jsonl").exists():
+            notes |= {e["step"]: e for e in entries(path)}
+        calls: dict[int, dict] = {}
+        running: set[int | None] = set()
+        chat, model = Chat(), ""
+        for path in (folder / "spotlight").glob("trimmed-*.txt"):
+            chat.trims.append(int(path.stem.split("-")[1]))
+        if not notes and not chat.trims:
+            continue
+        for e in entries(log):
+            step, at = e["step_index"], e.get("created_at") or ""
+            model = e.get("model") or model
+            if e.get("input_tokens") is not None:
+                fresh, cached = e["input_tokens"] or 0, e.get("cache_read_tokens") or 0
+                write, read, output = price(model, at)
+                cost = (
+                    fresh * write
+                    + cached * read
+                    + (e.get("output_tokens") or 0) * output
+                )
+                if at >= AGY_SINCE:
+                    chat.bill += cost
+                if e["type"] == "PLANNER_RESPONSE" and fresh + cached:
+                    chat.calls.append(
+                        Call(
+                            at,
+                            fresh + cached,
+                            cost,
+                            read,
+                            write,
+                            step,
+                            len(e.get("tool_calls") or []),
+                        )
+                    )
+            if e["type"] == "PLANNER_RESPONSE":
+                # The steps after a response are its calls, in order.
+                calls |= {
+                    step + 1 + i: call
+                    for i, call in enumerate(e.get("tool_calls") or [])
+                }
+                continue
+            content, cut = e.get("content") or "", step
+            if e["type"] == "SYSTEM_MESSAGE":
+                # What a background command printed comes in a message once it ends.
+                ended = (int(n) for n in re.findall(r"/task-(\d+)", content))
+                cut = next((n for n in ended if n in running), None)
+                running.discard(cut)
+            if cut not in calls or not content:
+                continue
+            result = Result(len(chat.calls) - 1, calls[cut]["name"], content)
+            # The shaper counts with Gemini's tokenizer.
+            _, result.chars = billed("gemini")
+            result.plain = len(content) / result.chars
+            chat.results.append(result)
+            if not (note := notes.get(cut)):
+                continue
+            if cut == step and "running as a background task" in content[:300]:
+                running.add(step)
+                continue
+            used = note.get("spotlight") or {}
+            chat.requests += used.get("calls", 0)
+            chat.failed += used.get("failures", 0)
+            chat.charged += used.get("costUsd", 0)
+            chat.waited += min(note.get("ms", 0), 60_000) / 1000
+            result.saved = note["saved"]
+            result.plain = note.get("plainTokens") or result.plain + result.saved
+            if result.saved:
+                result.arm = (
+                    "held"
+                    if note.get("held")
+                    else "rules"
+                    if note.get("scoreFree")
+                    else "ranked"
+                )
+                result.whole = note.get("whole") or hidden_text(
+                    folder, cut, e, calls[cut]
+                )
+                result.cut = note.get("cut")
+                result.told = note.get("told")
+        yield chat
+
+
+def lines(text: str) -> dict[str, int]:
+    """The lines of a text that are long enough to tell apart, without the numbers omp puts before them."""
+    plain = (
+        " ".join(re.sub(r"^\s*[*>]?\d+[:|]", "", line).split())
+        for line in text.split("\n")
+    )
+    return {line: len(line) for line in plain if len(line) >= LINE}
+
+
+class Carried:
+    """Prices a token that enters a chat with a call and stays until the next compaction."""
+
+    def __init__(self, calls: list[Call]):
+        self.calls = calls
+        self.reads = [0, *accumulate(c.read for c in calls)]
+        self.ends = [len(calls)] * (len(calls) + 1)
+        for i in range(len(calls) - 1, 0, -1):
+            dropped = calls[i].context < COMPACTED * calls[i - 1].context
+            self.ends[i - 1] = i if dropped else self.ends[i]
+
+    def __call__(self, first: int) -> float:
+        if first >= len(self.calls):
+            return 0
+        return (
+            self.calls[first].write
+            + self.reads[self.ends[first]]
+            - self.reads[first + 1]
+        )
+
+
+def measure(chat: Chat) -> tuple[list[Cut], dict[str, float], dict[str, float]]:
+    """A chat's cuts, and per tool the tokens its results had when whole and what they cost."""
+    carried, cuts = Carried(chat.calls), []
+    tokens, usd = defaultdict(float), defaultdict(float)
+    last: dict[str, int] = {}
+    shown = [lines(r.text) for r in chat.results]
+    for i, result in enumerate(chat.results):
+        rate = carried(result.call + 1)
+        tokens[result.tool] += result.plain
+        usd[result.tool] += result.plain * rate
+        if result.arm != "kept":
+            cuts.append(
+                Cut(
+                    result.tool,
+                    result.arm,
+                    result.saved,
+                    result.saved * rate,
+                    None,
+                    told=result.told,
+                )
+            )
+            if result.whole is not None and (
+                result.arm != "held" or result.cut is not None
+            ):
+                kept = lines(result.cut) if result.cut is not None else shown[i]
+                hidden = {
+                    line: size
+                    for line, size in lines(result.whole).items()
+                    if line not in kept and last.get(line, -SEEN_IN - 1) < i - SEEN_IN
+                }
+                wanted, back = len(hidden), 0.0
+                for j in range(i + 1, len(chat.results)):
+                    after = chat.results[j].call - result.call
+                    if after > FETCHED_IN:
+                        break
+                    found = hidden.keys() & shown[j].keys() if after > 0 else ()
+                    if not found:
+                        continue
+                    size = sum(hidden.pop(line) for line in found)
+                    call = chat.calls[chat.results[j].call]
+                    share = size / sum(shown[j].values())
+                    back += size / result.chars * rate + call.cost * share / max(
+                        call.tools, 1
+                    )
+                cuts[-1].back = back
+                cuts[-1].fetched = wanted - len(hidden) >= min(3, max(wanted, 1))
+        for line in shown[i]:
+            last[line] = i
+    return cuts, tokens, usd
+
+
+def trimmed(chat: Chat) -> tuple[int, float]:
+    """What cutting a resting chat of agy down before it went on was worth."""
+    count, worth = 0, 0.0
+    for step in sorted(chat.trims):
+        first = next((i for i, c in enumerate(chat.calls) if c.step >= step), 0)
+        if not first:
+            continue
+        count += 1
+        last, call = chat.calls[first - 1], chat.calls[first]
+        pause = seconds(call.at) - seconds(last.at)
+        cached = next(share for most, share in STILL_CACHED if pause < most)
+        gone = last.context - call.context
+        limit = [tokens for since, tokens in AGY_COMPACTS if since <= call.at][-1]
+        whole = last.context * (cached * call.read + (1 - cached) * call.write)
+        # Either way the chat's answer costs the same, and what it added is small beside the chat.
+        fresh = call.context * call.write
+        worth += whole - fresh
+        for i in range(first + 1, len(chat.calls)):
+            now = chat.calls[i]
+            # Left whole, agy would have summarized it by now.
+            if (
+                now.context + gone > limit
+                or now.context < COMPACTED * chat.calls[i - 1].context
+            ):
+                break
+            worth += gone * now.read
+    return count, worth
+
+
+@dataclass
+class Sums:
+    """A chat's cuts, added up so that chats can be drawn at random quickly."""
+
+    usd: float = 0
+    checked: float = 0
+    back: float = 0
+    held: int = 0
+    held_usd: float = 0
+    held_back: float = 0
+
+
+def added(cuts: list[Cut]) -> Sums:
+    s = Sums()
+    for cut in cuts:
+        if cut.arm == "held":
+            if cut.back is not None:
+                s.held, s.held_usd, s.held_back = (
+                    s.held + 1,
+                    s.held_usd + cut.usd,
+                    s.held_back + cut.back,
+                )
+            continue
+        s.usd += cut.usd
+        if cut.back is not None:
+            s.checked, s.back = s.checked + cut.usd, s.back + cut.back
+    return s
+
+
+def fetched(chats: list[Sums]) -> float:
+    """What came back of what the cuts saved, beyond what comes back of results left whole. Cuts whose text is gone
+    count like the others."""
+    checked, held_usd = sum(s.checked for s in chats), sum(s.held_usd for s in chats)
+    back = sum(s.back for s in chats) / checked if checked else 0
+    if sum(s.held for s in chats) >= ENOUGH_HELD and held_usd:
+        back -= min(back, sum(s.held_back for s in chats) / held_usd)
+    return back * sum(s.usd for s in chats)
+
+
+def spread(chats: list[Sums]) -> tuple[float, float]:
+    """Where the saving lies in 95 of 100 random draws of the chats."""
+    draw = random.Random(0)
+    nets = []
+    for _ in range(1000):
+        some = draw.choices(chats, k=len(chats))
+        nets.append(sum(s.usd for s in some) - fetched(some))
+    nets.sort()
+    return nets[25], nets[974]
+
+
+def table(head: list[str], rows: list[list[str]]) -> None:
+    widths = [max(map(len, column)) for column in zip(head, *rows, strict=True)]
+    for row in (head, ["─" * w for w in widths], *rows):
+        first, *rest = (
+            cell.ljust(w) if i == 0 else cell.rjust(w)
+            for i, (cell, w) in enumerate(zip(row, widths, strict=True))
+        )
+        print("  " + "  ".join([first, *rest]).rstrip())
+    print()
+
+
+def money(usd: float) -> str:
+    return f"{'-' if usd < -0.005 else ''}${abs(usd):,.2f}"
+
+
+def part(share: float, whole: float) -> str:
+    return f"{100 * share / whole:.0f}%" if whole else "–"
+
+
+def quota() -> list[list[str]]:
+    """The fullest each plan of omp got since Spotlight is on, as omp saw it."""
+    with sqlite3.connect(f"file:{OMP / 'agent.db'}?mode=ro", uri=True) as db:
+        rows = db.execute(
+            """select provider, label, max(used_fraction) from usage_history
+            where recorded_at >= ? and used_fraction > 0 group by 1, 2 order by 1, 2""",
+            (seconds(AGY_SINCE + "+00:00") * 1000,),
+        )
+        return [
+            [provider, label, f"{100 * used:.0f}%"] for provider, label, used in rows
+        ]
+
+
+def main() -> None:
+    if len(sys.argv) > 1:
+        print(__doc__)
+        raise SystemExit(0 if sys.argv[1] in ("-h", "--help") else 2)
+    summary: list[list[str]] = []
+    tools: list[list[str]] = []
+    arms: list[list[str]] = []
+    notes: list[str] = []
+    total = [0.0, 0.0, 0.0, 0.0]
+    for app, chats in (("omp", list(omp_chats())), ("agy", list(agy_chats()))):
+        cuts, sums = [], []
+        whole, cost = defaultdict(float), defaultdict(float)
+        for chat in chats:
+            own, tokens, usd = measure(chat)
+            cuts += own
+            sums.append(added(own))
+            for tool in tokens:
+                whole[tool] += tokens[tool]
+                cost[tool] += usd[tool]
+        if not sums:
+            continue
+        bill = sum(c.bill for c in chats)
+        gross = sum(s.usd for s in sums)
+        net = gross - fetched(sums)
+        low, high = spread(sums)
+        normal = (
+            sum(cost[t] * share for t, share in NORMAL_OMP.items())
+            if app == "omp"
+            else 0
+        )
+        trims = [trimmed(c) for c in chats]
+        trim = sum(worth for _, worth in trims)
+        row = [bill, gross, net, net - normal + trim]
+        total = [a + b for a, b in zip(total, row, strict=True)]
+        summary.append(
+            [
+                app,
+                *map(money, row[:3]),
+                f"{money(low)} to {money(high)}",
+                money(-normal),
+                money(trim),
+                money(row[3]),
+            ]
+            + [part(row[3], bill + row[3])]
+        )
+        applied = [c for c in cuts if c.arm != "held"]
+        for tool in sorted(
+            whole, key=lambda t: -sum(c.usd for c in applied if c.tool == t)
+        ):
+            if mine := [c for c in applied if c.tool == tool]:
+                check = [c for c in mine if c.back is not None]
+                tools.append(
+                    [
+                        f"{app} {tool}",
+                        f"{len(mine):,}",
+                        part(sum(c.tokens for c in mine), whole[tool]),
+                    ]
+                    + [
+                        money(sum(c.usd for c in mine)),
+                        part(sum(c.fetched for c in check), len(check)),
+                    ]
+                )
+        for name, mine in (
+            ("ranked", [c for c in cuts if c.arm == "ranked"]),
+            ("rules only", [c for c in cuts if c.arm == "rules"]),
+            ("left whole", [c for c in cuts if c.arm == "held"]),
+            ("reads, no note", [c for c in cuts if c.told is False]),
+            ("reads, told to leave it", [c for c in cuts if c.told]),
+        ):
+            check = [c for c in mine if c.back is not None]
+            if mine:
+                arms.append(
+                    [
+                        f"{app} {name}",
+                        f"{len(mine):,}",
+                        f"{len(check):,}",
+                        part(sum(c.fetched for c in check), len(check)),
+                    ]
+                    + [part(sum(c.back or 0 for c in check), sum(c.usd for c in check))]
+                )
+        held = sum(s.held for s in sums)
+        notes.append(
+            f"{app}: {len(chats)} chats, {sum(n for n, _ in trims)} trims. Waited {sum(c.waited for c in chats) / 60:.0f}"
+            f" min for {sum(c.requests for c in chats):,} noted requests to Spotlight, of which"
+            f" {sum(c.failed for c in chats)} failed. It charged {money(sum(c.charged for c in chats))}."
+        )
+        if held < ENOUGH_HELD:
+            notes.append(
+                f"{app}: only {held} of the {ENOUGH_HELD} results left whole that a comparison needs, so all that came"
+                " back counts against Spotlight."
+            )
+    if not summary:
+        raise SystemExit("spotlight-stats: no chats with Spotlight found")
+    summary.append(
+        [
+            "total",
+            *map(money, total[:3]),
+            "",
+            "",
+            "",
+            money(total[3]),
+            part(total[3], total[0] + total[3]),
+        ]
+    )
+    print("Saved, in USD at API prices\n")
+    table(
+        [
+            "",
+            "billed",
+            "cut",
+            "less fetched again",
+            "95% range",
+            "normal omp",
+            "trims",
+            "net",
+            "of the bill",
+        ],
+        summary,
+    )
+    print("By tool\n")
+    table(["", "cuts", "output removed", "cut", "cuts fetched again"], tools)
+    print("Does the ranking help, and what would come back anyway\n")
+    table(["", "results", "checked", "fetched again", "cost of that, of the cut"], arms)
+    print("Fullest each plan got. A plan costs the same until it runs out\n")
+    table(["", "limit", "used"], quota())
+    print("\n".join(notes))
+
+
+if __name__ == "__main__":
+    main()
