@@ -33,24 +33,33 @@ in
       description = "custom.display-layout layout that the gamescope launchers switch to while the game runs. Null leaves the layout alone.";
     };
 
-    gamescopeRefreshRate = lib.mkOption {
-      type = lib.types.nullOr lib.types.ints.positive;
-      example = 240;
-      default = null;
-      description = "Refresh rate in Hz passed to gamescope (-r). Null leaves gamescope at its default.";
-    };
-
-    gamescopeResolution = {
-      height = lib.mkOption {
-        type = lib.types.ints.positive;
-        example = 2160;
-        description = "Height in pixels that the gamescope launchers render and output at";
+    gamescope = {
+      preferOutput = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        example = "HDMI-A-5";
+        default = null;
+        description = "Connector name (or comma-separated preference list) passed to gamescope (-O). Null lets the compositor choose.";
       };
 
-      width = lib.mkOption {
-        type = lib.types.ints.positive;
-        example = 3840;
-        description = "Width in pixels that the gamescope launchers render and output at";
+      refreshRate = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        example = 240;
+        default = null;
+        description = "Refresh rate in Hz passed to gamescope (-r). Null leaves gamescope at its default.";
+      };
+
+      resolution = {
+        height = lib.mkOption {
+          type = lib.types.ints.positive;
+          example = 2160;
+          description = "Height in pixels that the gamescope launchers render and output at";
+        };
+
+        width = lib.mkOption {
+          type = lib.types.ints.positive;
+          example = 3840;
+          description = "Width in pixels that the gamescope launchers render and output at";
+        };
       };
     };
   };
@@ -104,8 +113,8 @@ in
               else
                 "true";
             hasMonitorHdrMode = config.custom.hdr.enable && config.custom.hdr.monitorMode != null;
-            height = toString cfg.gamescopeResolution.height;
-            width = toString cfg.gamescopeResolution.width;
+            height = toString cfg.gamescope.resolution.height;
+            width = toString cfg.gamescope.resolution.width;
           in
           map
             (
@@ -146,7 +155,12 @@ in
                     gamescope --backend wayland --force-composition --force-windows-fullscreen \
                     -w ${width} -h ${height} -W ${width} -H ${height} \
                     ${
-                      lib.optionalString (cfg.gamescopeRefreshRate != null) "-r ${toString cfg.gamescopeRefreshRate}"
+                      lib.optionalString (
+                        cfg.gamescope.preferOutput != null
+                      ) "-O ${lib.escapeShellArg cfg.gamescope.preferOutput}"
+                    } \
+                    ${
+                      lib.optionalString (cfg.gamescope.refreshRate != null) "-r ${toString cfg.gamescope.refreshRate}"
                     } \
                     -f --prefer-vk-device 10de:2c05 \
                     ${lib.optionalString hdr "--hdr-enabled --sdr-gamut-wideness 0"} ${flags} -- env -u WAYLAND_DEBUG \

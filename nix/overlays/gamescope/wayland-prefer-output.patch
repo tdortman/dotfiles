@@ -1,0 +1,68 @@
+--- a/src/Backends/WaylandBackend.cpp
++++ b/src/Backends/WaylandBackend.cpp
+@@ -45,6 +45,7 @@
+ 
+ extern int g_nPreferredOutputWidth;
+ extern int g_nPreferredOutputHeight;
++extern const char *g_sOutputName;
+ extern bool g_bForceHDR10OutputDebug;
+ extern bool g_bBorderlessOutputWindow;
+ extern gamescope::ConVar<bool> cv_adaptive_sync;
+@@ -402,6 +403,7 @@
+     {
+         int32_t nRefresh = 60;
+         int32_t nScale = 1;
++        std::string sName;
+     };
+ 
+ 
+@@ -763,6 +765,32 @@
+             return &iter->second;
+         }
+ 
++        wl_output *GetPreferredOutput() const
++        {
++            if ( !g_sOutputName || !*g_sOutputName )
++                return nullptr;
++
++            std::string_view svList( g_sOutputName );
++            size_t uPos = 0;
++            while ( uPos <= svList.size() )
++            {
++                size_t uNext = svList.find( ',', uPos );
++                std::string_view svName = svList.substr( uPos, uNext == std::string_view::npos ? std::string_view::npos : uNext - uPos );
++                if ( !svName.empty() )
++                {
++                    for ( const auto &[ pOutput, info ] : m_pOutputs )
++                    {
++                        if ( info.sName == svName )
++                            return pOutput;
++                    }
++                }
++                if ( uNext == std::string_view::npos )
++                    break;
++                uPos = uNext + 1;
++            }
++            return nullptr;
++        }
++
+ 		wl_region *GetEmptyRegion() const { return m_pEmptyRegion; }
+         wl_region *GetFullRegion() const { return m_pFullRegion; }
+         CWaylandFb *GetBlackFb() const { return m_BlackFb.get(); }
+@@ -1086,7 +1114,7 @@
+         if ( m_bDesiredFullscreenState != g_bFullscreen && m_bVisible )
+         {
+             if ( m_bDesiredFullscreenState )
+-                libdecor_frame_set_fullscreen( m_Planes[0].GetFrame(), nullptr );
++                libdecor_frame_set_fullscreen( m_Planes[0].GetFrame(), m_pBackend->GetPreferredOutput() );
+             else
+                 libdecor_frame_unset_fullscreen( m_Planes[0].GetFrame() );
+ 
+@@ -3069,6 +3097,7 @@
+     }
+     void CWaylandBackend::Wayland_Output_Name( wl_output *pOutput, const char *pName )
+     {
++        m_pOutputs[ pOutput ].sName = pName ? pName : "";
+     }
+     void CWaylandBackend::Wayland_Output_Description( wl_output *pOutput, const char *pDescription )
+     {

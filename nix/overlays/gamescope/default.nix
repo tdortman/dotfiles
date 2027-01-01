@@ -7,6 +7,7 @@ final: prev: {
       ./wayland-output-pool.patch
       ./gbm-scanout-output.patch
       ./wayland-hdr-metadata.patch
+      ./wayland-prefer-output.patch
     ];
   });
 }

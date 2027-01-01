@@ -189,11 +189,15 @@
     gaming = {
       enable = true;
       displayLayout = "nvidia";
-      gamescopeRefreshRate = 240;
 
-      gamescopeResolution = {
-        height = 2160;
-        width = 3840;
+      gamescope = {
+        preferOutput = "HDMI-A-5";
+        refreshRate = 240;
+
+        resolution = {
+          height = 2160;
+          width = 3840;
+        };
       };
     };
 
