@@ -1,15 +1,15 @@
 --- a/src/Backends/WaylandBackend.cpp
 +++ b/src/Backends/WaylandBackend.cpp
-@@ -203,6 +203,8 @@
+@@ -201,6 +201,8 @@
      {
          GamescopeAppTextureColorspace eColorspace;
          std::shared_ptr<gamescope::BackendBlob> pHDRMetadata;
-+        uint32_t uFallbackMinLuminance = 0;
-+        uint32_t uFallbackMaxLuminance = 0;
++        uint32_t uTargetMinLuminance = 0;
++        uint32_t uTargetMaxLuminance = 0;
  
          bool operator ==( const WaylandPlaneColorState &other ) const = default;
          bool operator !=( const WaylandPlaneColorState &other ) const = default;
-@@ -478,6 +480,7 @@
+@@ -476,6 +478,7 @@
  
          BackendConnectorHDRInfo m_HDRInfo{};
          uint32_t m_uReferenceLuminance = 203;
@@ -17,7 +17,7 @@
          uint32_t m_uMaxTargetLuminance = 203;
          displaycolorimetry_t m_DisplayColorimetry = displaycolorimetry_709;
          std::vector<uint8_t> m_FakeEdid;
-@@ -1194,6 +1197,8 @@
+@@ -1179,6 +1182,8 @@
                  compositeLayer.filter = GamescopeUpscaleFilter::NEAREST;
                  compositeLayer.ctm = nullptr;
                  compositeLayer.colorspace = pFrameInfo->outputEncodingEOTF == EOTF_PQ ? GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ : GAMESCOPE_APP_TEXTURE_COLORSPACE_SRGB;
@@ -26,19 +26,35 @@
  
                  m_Planes[0].Present( &compositeLayer );
  
-@@ -1520,6 +1525,11 @@
+@@ -1505,6 +1510,11 @@
                      .eColorspace  = oState->eColorspace,
                      .pHDRMetadata = oState->pHDRMetadata,
                  };
-+                if ( oState->eColorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ && !oState->pHDRMetadata )
++                if ( oState->eColorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ )
 +                {
-+                    colorState.uFallbackMinLuminance = m_pConnector->m_uMinTargetLuminance;
-+                    colorState.uFallbackMaxLuminance = m_pConnector->m_uMaxTargetLuminance;
++                    colorState.uTargetMinLuminance = m_pConnector->m_uMinTargetLuminance;
++                    colorState.uTargetMaxLuminance = m_pConnector->m_uMaxTargetLuminance;
 +                }
  
                  float flScale = cv_wayland_hdr10_saturation_scale;
  
-@@ -1567,26 +1577,56 @@
+@@ -1523,7 +1533,7 @@
+                     {
+                         m_pCurrentImageDescription = wp_color_manager_v1_create_windows_scrgb( m_pBackend->GetWPColorManager() );
+                     }
+-                    else if ( oState->eColorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ && m_pBackend->SupportsWindowsBT2100() )
++                    else if ( oState->eColorspace == GAMESCOPE_APP_TEXTURE_COLORSPACE_HDR10_PQ && m_pBackend->SupportsWindowsBT2100() && !m_ColorState->pHDRMetadata && m_ColorState->uTargetMaxLuminance == 0 )
+                     {
+                         m_pCurrentImageDescription = wp_color_manager_v1_create_windows_bt2100( m_pBackend->GetWPColorManager() );
+                     }
+@@ -1548,30 +1558,74 @@
+                                 (int32_t)(0.3290 * 1'000'000.0) );
+                         }
+                         wp_image_description_creator_params_v1_set_tf_named( pParams, WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ );
++                        const uint32_t uTargetMax = m_ColorState->uTargetMaxLuminance;
++                        const uint32_t uTargetMin = m_ColorState->uTargetMinLuminance;
++
+                         if ( m_ColorState->pHDRMetadata )
                          {
                              const hdr_metadata_infoframe *pInfoframe = &m_ColorState->pHDRMetadata->View<hdr_output_metadata>().hdmi_metadata_type1;
  
@@ -69,32 +85,43 @@
 +                                    pInfoframe->white_point.y * 20 );
 +                            }
 +
-+                            if ( pInfoframe->max_display_mastering_luminance > 0 &&
-+                                 uint64_t( pInfoframe->min_display_mastering_luminance ) < uint64_t( pInfoframe->max_display_mastering_luminance ) * 10000ULL )
++                            // Clamp HDR luminance metadata to the host output range so KWin skips software ICtCp tonemapping and keeps hardware scanout.
++                            uint32_t uMaxLum = pInfoframe->max_display_mastering_luminance;
++                            if ( uTargetMax > 0 )
++                                uMaxLum = uMaxLum > 0 ? std::min<uint32_t>( uMaxLum, uTargetMax ) : uTargetMax;
++                            uint32_t uMinLum = uTargetMax > 0 ? uTargetMin : pInfoframe->min_display_mastering_luminance;
++                            if ( uMaxLum > 0 )
 +                            {
++                                if ( uint64_t( uMinLum ) >= uint64_t( uMaxLum ) * 10000ULL )
++                                    uMinLum = 0;
 +                                wp_image_description_creator_params_v1_set_mastering_luminance( pParams,
-+                                    pInfoframe->min_display_mastering_luminance,
-+                                    pInfoframe->max_display_mastering_luminance );
++                                    uMinLum,
++                                    uMaxLum );
 +                            }
 +
-+                            if ( pInfoframe->max_cll > 0 )
++                            uint32_t uMaxCll = pInfoframe->max_cll;
++                            if ( uTargetMax > 0 )
++                                uMaxCll = uMaxCll > 0 ? std::min<uint32_t>( uMaxCll, uTargetMax ) : uTargetMax;
++                            if ( uMaxCll > 0 )
 +                            {
 +                                wp_image_description_creator_params_v1_set_max_cll( pParams,
-+                                    pInfoframe->max_cll );
++                                    uMaxCll );
 +                            }
 +
-+                            if ( pInfoframe->max_fall > 0 )
++                            uint32_t uMaxFall = pInfoframe->max_fall;
++                            if ( uMaxFall > 0 )
 +                            {
++                                if ( uTargetMax > 0 )
++                                    uMaxFall = std::min<uint32_t>( uMaxFall, uTargetMax );
 +                                wp_image_description_creator_params_v1_set_max_fall( pParams,
-+                                    pInfoframe->max_fall );
++                                    uMaxFall );
 +                            }
 +                        }
-+                        else if ( m_ColorState->uFallbackMaxLuminance > 0 )
++                        else if ( uTargetMax > 0 )
 +                        {
-+                            // Without client HDR metadata, match the host output peak so KWin skips 10,000-nit tonemapping.
-+                            const uint32_t uMaxLum = m_ColorState->uFallbackMaxLuminance;
-+                            const uint32_t uMinLum = uint64_t( m_ColorState->uFallbackMinLuminance ) < uint64_t( uMaxLum ) * 10000ULL
-+                                ? m_ColorState->uFallbackMinLuminance
++                            // Without client HDR metadata, match the host output range so KWin skips 10,000-nit tonemapping.
++                            const uint32_t uMinLum = uint64_t( uTargetMin ) < uint64_t( uTargetMax ) * 10000ULL
++                                ? uTargetMin
 +                                : 0;
  
                              wp_image_description_creator_params_v1_set_mastering_luminance( pParams,
@@ -102,17 +129,17 @@
 -                                pInfoframe->max_display_mastering_luminance );
 -
 +                                uMinLum,
-+                                uMaxLum );
++                                uTargetMax );
                              wp_image_description_creator_params_v1_set_max_cll( pParams,
 -                                pInfoframe->max_cll );
 -
 -                            wp_image_description_creator_params_v1_set_max_fall( pParams,
 -                                pInfoframe->max_fall );
-+                                uMaxLum );
++                                uTargetMax );
                          }
                          m_pCurrentImageDescription = wp_image_description_creator_params_v1_create( pParams );
                      }
-@@ -1985,6 +2025,7 @@
+@@ -1970,6 +2024,7 @@
      }
      void CWaylandPlane::Wayland_WPImageDescriptionInfo_TargetLuminance( wp_image_description_info_v1 *pImageDescInfo, uint32_t uMinLum, uint32_t uMaxLum )
      {
