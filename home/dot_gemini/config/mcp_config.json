@@ -4,6 +4,10 @@
       "disabled": false,
       "serverUrl": "https://api.copilot.nsight.ngc.nvidia.com/mcp/cuda-docs"
     },
+    "omp-computer": {
+      "command": "agy-computer-mcp",
+      "timeoutSeconds": 300
+    },
     "rea": {
       "args": [
         "mcp"

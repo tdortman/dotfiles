@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+omp="$(command -v unsafe-omp || command -v omp)"
+export BUN_BE_BUN=1
+# Keep agy's Wayland ScreenCast restore token inside ~/.gemini (writable in agy's sandbox)
+# so it persists without conflicting with omp's own token in ~/.local/state/omp.
+export XDG_STATE_HOME="${AGY_COMPUTER_STATE_HOME:-$HOME/.gemini/antigravity-cli/state}"
+
+exec "$omp" run --install=fallback "$HOME/.local/share/agy-computer/server.ts" "$@"

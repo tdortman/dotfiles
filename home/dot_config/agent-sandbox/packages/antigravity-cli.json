@@ -43,15 +43,194 @@
       { "path": "~/.gemini/antigravity-cli", "access": "execute", "comment": "global_package" },
       { "path": "~/.local/bin/agy-shell-changes", "access": "execute", "comment": "global_package" },
       { "path": "~/.local/bin/agy-spotlight", "access": "execute", "comment": "global_package" },
+      { "path": "~/.local/share/agy-computer", "access": "read", "comment": "computer use" },
       { "path": "~/.local/share/containers/storage/db.sql", "access": "read_write", "comment": "global_package" },
       { "path": "~/dotfiles/home/dot_gemini", "access": "read", "comment": "global_package" },
-      { "path": "~/dotfiles/home/dot_local/bin/executable_agy-account", "access": "read", "comment": "global_package" }
+      { "path": "~/dotfiles/home/dot_local/bin/executable_agy-account", "access": "read", "comment": "global_package" },
+      { "path": "~/dotfiles/home/dot_local/bin/executable_agy-computer-mcp", "access": "all", "comment": "global_package" },
+      { "path": "~/dotfiles/home/dot_local/share/agy-computer", "access": "read", "comment": "computer use" }
     ],
     "deny": []
   },
   "resources": {
     "allow": [
+      { "kind": "unix_socket", "path": "/run/user/*/at-spi/bus_0", "access": "connect", "comment": "computer use" },
+      { "kind": "unix_socket", "path": "/run/user/1000/at-spi2-*/socket", "access": "connect", "comment": "computer use" },
       { "kind": "unix_socket", "path": "~/.gemini/antigravity-cli/spotlight-*.sock", "access": "connect", "comment": "global_package" }
+    ],
+    "deny": []
+  },
+  "dbus": {
+    "allow": [
+      {
+        "target": {
+          "bus": "session",
+          "destination": ":*",
+          "object_path": "/org/freedesktop/portal/desktop/request/**",
+          "interface": "org.freedesktop.portal.Request",
+          "member": "Response",
+          "message_kind": "signal",
+          "signature": "(ua{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.DBus",
+          "object_path": "/org/freedesktop/DBus",
+          "interface": "org.freedesktop.DBus",
+          "member": "NameHasOwner",
+          "message_kind": "method_call",
+          "signature": "s",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.RemoteDesktop",
+          "member": "ConnectToEIS",
+          "message_kind": "method_call",
+          "signature": "(oa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.RemoteDesktop",
+          "member": "CreateSession",
+          "message_kind": "method_call",
+          "signature": "a{sv}",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.RemoteDesktop",
+          "member": "SelectDevices",
+          "message_kind": "method_call",
+          "signature": "(oa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.RemoteDesktop",
+          "member": "Start",
+          "message_kind": "method_call",
+          "signature": "(osa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.ScreenCast",
+          "member": "CreateSession",
+          "message_kind": "method_call",
+          "signature": "a{sv}",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.ScreenCast",
+          "member": "OpenPipeWireRemote",
+          "message_kind": "method_call",
+          "signature": "(oa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.ScreenCast",
+          "member": "SelectSources",
+          "message_kind": "method_call",
+          "signature": "(oa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop",
+          "interface": "org.freedesktop.portal.ScreenCast",
+          "member": "Start",
+          "message_kind": "method_call",
+          "signature": "(osa{sv})",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop/request/**",
+          "interface": "org.freedesktop.DBus.Properties",
+          "member": "GetAll",
+          "message_kind": "method_call",
+          "signature": "s",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop/session/**",
+          "interface": "org.freedesktop.DBus.Properties",
+          "member": "GetAll",
+          "message_kind": "method_call",
+          "signature": "s",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      },
+      {
+        "target": {
+          "bus": "session",
+          "destination": "org.freedesktop.portal.Desktop",
+          "object_path": "/org/freedesktop/portal/desktop/session/**",
+          "interface": "org.freedesktop.portal.Session",
+          "member": "Close",
+          "message_kind": "method_call",
+          "signature": "",
+          "fd_metadata": []
+        },
+        "comment": "computer use"
+      }
     ],
     "deny": []
   },

@@ -48,5 +48,6 @@ __pycache__
 
 .agents/skills/ovnfs
 .agents/skills/git-surgeon
+.local/share/agy-computer/*.test.ts
 
 

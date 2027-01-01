@@ -29,6 +29,11 @@ label_names = (
 )
 plan_names = ("enter_plan_mode", "exit_plan_mode")
 pending = {}
+computer_calls = {}
+screenshot_line = re.compile(
+    r"^(screenshot|zoom)\s+(.+?)\s*→\s*(/\S+/omp-computer-\S+\.png)$"
+)
+spotlight_banner = re.compile(r"^\[display only:[^\n]*\]\n?")
 
 # agy keeps subagent work off the wire (google-antigravity/antigravity-cli#1887), so it is read from
 # the transcripts agy writes under its brain directory and reported as ACP child sessions.
@@ -440,9 +445,145 @@ def roster(session_id):
     return "\n".join(rows) if alive else "No active subagents."
 
 
+def resource_block(uri, body):
+    return {
+        "type": "content",
+        "content": {"type": "resource", "resource": {"uri": uri, "text": body}},
+    }
+
+
+def computer_summary(tool_name, tool_args, code):
+    if tool_name in ("capabilities", "close"):
+        return tool_name
+    summary = tool_args.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        return " ".join(summary.split())[:100]
+    if not code:
+        return tool_name or "run"
+    parts = []
+    for raw in code.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("//") or line.startswith("/*"):
+            continue
+        line = re.sub(r"^(?:(?:const|let|var)\s+\S+\s*=\s*|return\s+)", "", line)
+        line = re.sub(r"^await\s+", "", line)
+        line = re.sub(r"^(?:computer|desktop)\.", "", line)
+        line = line.rstrip(";")
+        if line:
+            parts.append(line)
+        if len(parts) == 2 or len(" · ".join(parts)) >= 72:
+            break
+    label = " · ".join(parts) if parts else (tool_name or "run")
+    return label if len(label) <= 84 else label[:81] + "…"
+
+
+def format_computer_output(update, code):
+    blocks = []
+    if code and code.strip():
+        blocks.append(resource_block("computer.js", code.rstrip()))
+    incoming = update.get("content")
+    texts, seen_images = [], set()
+    if isinstance(incoming, list):
+        for part in incoming:
+            inner = part.get("content") if isinstance(part, dict) else None
+            if not isinstance(inner, dict):
+                continue
+            kind = inner.get("type")
+            if kind == "image":
+                blocks.append(part)
+                seen_images.add(inner.get("data"))
+            elif kind == "text" and isinstance(inner.get("text"), str):
+                texts.append(inner["text"])
+    raw_output = update.get("rawOutput")
+    if not texts and isinstance(raw_output, str) and raw_output.strip():
+        texts.append(raw_output)
+
+    kept = []
+    for chunk in texts:
+        chunk = spotlight_banner.sub("", chunk).strip()
+        if not chunk:
+            continue
+        lines = []
+        for line in chunk.splitlines():
+            match = screenshot_line.match(line.strip())
+            if match:
+                path = match.group(3)
+                if not seen_images and os.path.isfile(path):
+                    blocks.append(
+                        {
+                            "type": "content",
+                            "content": {
+                                "type": "resource_link",
+                                "uri": f"file://{path}",
+                                "name": os.path.basename(path),
+                            },
+                        }
+                    )
+                continue
+            lines.append(line)
+        cleaned = "\n".join(lines).strip()
+        if cleaned:
+            kept.append(cleaned)
+
+    output = "\n\n".join(kept).strip()
+    if output and not (output == "ok" and code):
+        uri, body = "output.txt", output
+        if output[0] in "{[":
+            try:
+                body = json.dumps(json.loads(output), indent=2, ensure_ascii=False)
+                uri = "output.json"
+            except ValueError:
+                pass
+        blocks.append(resource_block(uri, body))
+    return blocks
+
+
+def normalize_computer(session_id, update, args):
+    key = (session_id, update.get("toolCallId"))
+    settled = update.get("status") in ("completed", "failed", "cancelled")
+    if isinstance(args, dict):
+        tool_name = str(args.get("ToolName") or "")
+        tool_args = args.get("Arguments")
+        tool_args = tool_args if isinstance(tool_args, dict) else {}
+        code = tool_args.get("code")
+        code = code if isinstance(code, str) else None
+        info = {
+            "tool": tool_name,
+            "code": code,
+            "target": computer_summary(tool_name, tool_args, code),
+        }
+        if isinstance(key[0], str) and isinstance(key[1], str) and not settled:
+            computer_calls[key] = info
+    else:
+        info = computer_calls.pop(key, None) if settled else computer_calls.get(key)
+        if not info:
+            return False
+    if settled and isinstance(key[0], str) and isinstance(key[1], str):
+        computer_calls.pop(key, None)
+
+    target = "\r".join(info["target"].splitlines())
+    update["name"], update["title"], update["rawInput"] = "Computer", target, target
+    status = update.get("status")
+    if status == "failed":
+        return True
+    if status == "completed":
+        blocks = format_computer_output(update, info["code"])
+        if blocks:
+            update["content"] = blocks
+            update.pop("rawOutput", None)
+    elif info["code"] and info["code"].strip():
+        update["content"] = [resource_block("computer.js", info["code"].rstrip())]
+    return True
+
+
 def normalize_label(session_id, name, update):
     # Tern shows a named call as its name and title, and other calls as their clipped arguments.
     args = update.get("rawInput")
+    if name == "call_mcp_tool":
+        if isinstance(args, dict) and args.get("ServerName") == "omp-computer":
+            return normalize_computer(session_id, update, args)
+        if not isinstance(args, dict) and (session_id, update.get("toolCallId")) in computer_calls:
+            return normalize_computer(session_id, update, None)
     if not isinstance(args, dict):
         update.pop("name", None)
         if update.get("sessionUpdate") == "tool_call_update":
