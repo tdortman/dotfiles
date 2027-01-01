@@ -12,7 +12,7 @@ in
   options.custom.kde = {
     enable = lib.mkEnableOption "KDE Plasma desktop environment";
     autoMinimizeCovered.enable = lib.mkEnableOption "minimizing fully covered Discord, Sonora and Spotify windows";
-    patches.enable = lib.mkEnableOption "local kde-gtk-config patch that keeps GTK modules resident";
+    patches.enable = lib.mkEnableOption "local KWin and kde-gtk-config patches for the multi-GPU HDR desktop";
   };
 
   config = lib.mkIf cfg.enable {
@@ -26,6 +26,10 @@ in
           !cfg.patches.enable || lib.versions.majorMinor pkgs.kdePackages.kde-gtk-config.version == "6.8";
 
         message = "kde-gtk-config updated to ${pkgs.kdePackages.kde-gtk-config.version}; check if gtk-modules-resident.patch in nix/modules/kde/default.nix can be dropped";
+      }
+      {
+        assertion = !cfg.patches.enable || pkgs.kdePackages.kwin.version == "6.8.4";
+        message = "kwin updated to ${pkgs.kdePackages.kwin.version}; check if kwin-drm-color-pipeline.patch in nix/modules/kde/default.nix and KWIN_DRM_USE_COLOR_PIPELINE in nix/hosts/nixos-pc/default.nix can be dropped";
       }
     ];
 
@@ -137,6 +141,14 @@ in
               # Keep their code resident; test-gtk-module-unload.py exercises
               # CSS reload after GTK clears its module list.
               patches = (oldAttrs.patches or [ ]) ++ [ ./gtk-modules-resident.patch ];
+            });
+
+            kwin = kprev.kwin.overrideAttrs (oldAttrs: {
+              # Fix DrmNamed1DLut::outputScaling range, disable NVIDIA HDR
+              # post-blend CRTC pipeline switching to avoid cursor brightness
+              # flashes, and keep explicit HDR metadata from gamescope instead
+              # of overriding it with the Windows_HDR 1000-nit fallback.
+              patches = (oldAttrs.patches or [ ]) ++ [ ./kwin-drm-color-pipeline.patch ];
             });
           }
         );

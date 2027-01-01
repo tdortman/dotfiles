@@ -300,6 +300,9 @@
       KACHE_FALLBACK = lib.getExe pkgs.sccache;
       # Stable PCI selection keeps the desktop on Arc regardless of DRM enumeration.
       KWIN_DRM_DEVICES = "/dev/dri/intel-arc:/dev/dri/nvidia-gaming";
+      # Enable hardware plane color pipelines so HDR direct scanout on NVIDIA
+      # does not fall back to cross-GPU compositing on Arc.
+      KWIN_DRM_USE_COLOR_PIPELINE = "1";
       # omp's built-in llama.cpp discovery defaults to :8080, which the qBittorrent web UI holds.
       LLAMA_CPP_BASE_URL = "http://127.0.0.1:${toString config.services.llama-cpp.settings.port}";
       MAKEFLAGS = "-j 22";
