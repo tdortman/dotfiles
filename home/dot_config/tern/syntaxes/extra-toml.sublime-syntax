@@ -2,6 +2,7 @@
 ---
 # File names Tern's built-in TOML syntax doesn't claim.
 name: TOML (extra names)
+hidden: true
 scope: source.toml.extra
 file_extensions:
   - toml.tmpl

@@ -3,6 +3,7 @@
 # File names Tern's built-in Markdown syntax doesn't claim. A leading
 # `---` block is highlighted as YAML front matter.
 name: Markdown (extra names)
+hidden: true
 scope: text.html.markdown.extra
 file_extensions:
   - md.tmpl

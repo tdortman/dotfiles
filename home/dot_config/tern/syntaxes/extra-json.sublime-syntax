@@ -2,6 +2,7 @@
 ---
 # File names Tern's built-in JSON syntax doesn't claim.
 name: JSON (extra names)
+hidden: true
 scope: source.json.extra
 file_extensions:
   - json.tmpl

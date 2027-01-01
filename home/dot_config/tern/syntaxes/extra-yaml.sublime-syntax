@@ -2,6 +2,7 @@
 ---
 # File names Tern's built-in YAML syntax doesn't claim.
 name: YAML (extra names)
+hidden: true
 scope: source.yaml.extra
 file_extensions:
   - yml.tmpl

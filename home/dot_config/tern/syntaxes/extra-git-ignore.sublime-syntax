@@ -2,6 +2,7 @@
 ---
 # File names Tern's built-in Git ignore syntax doesn't claim.
 name: Git Ignore (extra names)
+hidden: true
 scope: text.git.ignore.extra
 file_extensions:
   - dot_gitignore

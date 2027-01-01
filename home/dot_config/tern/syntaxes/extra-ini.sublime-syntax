@@ -2,6 +2,7 @@
 ---
 # File names Tern's built-in INI syntax doesn't claim.
 name: INI (extra names)
+hidden: true
 scope: source.ini.extra
 file_extensions:
   - wrap
