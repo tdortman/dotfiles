@@ -1084,7 +1084,7 @@ def trims_a_long_chat_across_accounts():
     # `/compact` trims and does no more.
     assert client.prompt("/compact")[1] == note and trims() == [(client.session, "")]
     starts = json.loads((home.path / "fake-agy-starts.json").read_text())
-    assert set(starts) == {"500000"}, starts
+    assert set(starts) == {"300000"}, starts
 
     # A chat that cannot be trimmed stays as it is when that was asked for. Else it goes on too.
     (home.path / "fail").touch()
@@ -1112,7 +1112,7 @@ def warns_when_agy_stores_chats_differently():
     assert "~/.local/share/agy-spotlight/shaper.ts" in said, said
     assert client.prompt("two")[1] == f"{A} answers turn 2 on default\n"
     starts = json.loads((home.path / "fake-agy-starts.json").read_text())
-    assert starts == ["500000"], starts
+    assert starts == ["300000"], starts
     client.close()
 
 

@@ -89,8 +89,9 @@ CLOUD = os.environ.get("CLOUD_CODE_URL") or "https://daily-cloudcode-pa.googleap
 # Where agy has an MCP server send the browser, to show the code to paste.
 CALLBACK = "https://antigravity.google/oauth-callback"
 FILE_AUTH = {"SSH_TTY": "agy-account"}
-# The tokens at which agy summarizes a chat.
-COMPACT = int(os.environ.get("AGY_ACCOUNT_COMPACT") or 500_000)
+# The tokens at which agy summarizes a chat. Every call reads the whole chat again, which is most of what long chats
+# cost, but for about 120 steps after a summary more commands fail.
+COMPACT = int(os.environ.get("AGY_ACCOUNT_COMPACT") or 300_000)
 # Seconds after which a chat of that many tokens is trimmed when the user comes back to it: Google has mostly forgotten
 # it by then, and reads all of it again. The tokens are omp's default.
 RETURN = float(os.environ.get("AGY_ACCOUNT_RETURN") or 3600), 200_000
